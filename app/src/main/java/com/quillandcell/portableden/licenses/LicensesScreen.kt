@@ -71,6 +71,14 @@ fun LicensesScreen(onBack: () -> Unit) {
             item {
                 Card(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Portable Den", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Copyright © 2026 Quill and Cell LLC. This program comes with absolutely no warranty. It is free " +
+                                "software: you may pass it on and change it under the terms of the GNU GPL v3.",
+                        )
+                        TextButton(onClick = {
+                            openText = "GNU GPL v3" to context.assets.open("licenses/GPL-3.0.txt").bufferedReader().use { it.readText() }
+                        }) { Text("Read the GNU GPL v3") }
                         Text("Source code", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Portable Den is free software under the GNU GPL v3, and includes the GPL-licensed PPSSPP core. You can get the " +

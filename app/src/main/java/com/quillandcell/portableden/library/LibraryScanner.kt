@@ -20,7 +20,8 @@ import java.io.File
 
 data class ScanProgress(val folder: String, val filesChecked: Int, val gamesFound: Int)
 
-data class ScanResult(val added: Int, val updated: Int, val missing: Int, val errors: Int)
+/** [damaged]: game files that are there but can't be read (often a copy that didn't finish). */
+data class ScanResult(val added: Int, val updated: Int, val missing: Int, val errors: Int, val damaged: Int = 0)
 
 /** Builds the database row for a game file, keeping everything the player set on an earlier row. */
 internal fun gameRow(
@@ -68,7 +69,7 @@ class LibraryScanner(
     suspend fun scan(folder: LibraryFolder, onProgress: (ScanProgress) -> Unit): ScanResult {
         val tree = Uri.parse(folder.treeUri)
         val seen = linkedSetOf<Long>()
-        var checked = 0; var added = 0; var updated = 0; var errors = 0
+        var checked = 0; var added = 0; var updated = 0; var errors = 0; var damaged = 0
         val games = db.games()
 
         val queue = ArrayDeque<Dir>().apply { add(Dir(DocumentsContract.getTreeDocumentId(tree), folder.displayName, "", 0)) }
@@ -98,7 +99,7 @@ class LibraryScanner(
                 } else {
                     val info = runCatching {
                         if (packed) archives.probe(doc.uri, doc.name)?.info else GameFiles.probe(resolver, doc.uri)
-                    }.getOrElse { errors++; null } ?: continue
+                    }.getOrElse { errors++; null } ?: run { if (doc.size > 1_000_000) damaged++; null } ?: continue
                     val game = gameRow(existing, folder.id, uri, path, doc.name, dir.name, doc.size, doc.modified, info)
                     GameFiles.saveIcon(filesDir, game.saveKey, info.icon)
                     val id = games.upsert(game).let { if (existing != null) existing.id else it }
@@ -111,7 +112,7 @@ class LibraryScanner(
         val before = games.inFolder(folder.id).count { !it.missing }
         games.markMissing(folder.id, seen)
         db.folders().markScanned(folder.id, System.currentTimeMillis())
-        return ScanResult(added, updated, (before - seen.size).coerceAtLeast(0), errors)
+        return ScanResult(added, updated, (before - seen.size).coerceAtLeast(0), errors, damaged)
     }
 
     private fun children(tree: Uri, parentId: String): List<Doc> {

@@ -1,5 +1,7 @@
 package com.quillandcell.portableden.emu
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,15 +62,20 @@ fun CheatPanel(cheats: List<Cheat>, supported: Boolean, actions: PauseMenuAction
         if (cheats.isEmpty()) Text("No cheats for this game yet.", style = MaterialTheme.typography.bodyMedium)
         cheats.forEach { c ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
+                Row(
+                    Modifier.weight(1f).toggleable(value = c.enabled, role = Role.Switch, onValueChange = { actions.toggleCheat(c.id, it) }),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(Modifier.weight(1f)) {
                     Text(c.name, style = MaterialTheme.typography.titleSmall)
                     Text(
                         c.code.lines().let { l -> l.first() + if (l.size > 1) "  (+${l.size - 1} lines)" else "" },
                         style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                     )
+                  }
+                  Switch(checked = c.enabled, onCheckedChange = null)
                 }
                 TextButton(onClick = { actions.deleteCheat(c.id) }) { Text("Delete") }
-                Switch(checked = c.enabled, onCheckedChange = { actions.toggleCheat(c.id, it) })
             }
         }
         HorizontalDivider()

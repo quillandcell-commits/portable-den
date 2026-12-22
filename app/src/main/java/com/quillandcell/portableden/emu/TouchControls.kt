@@ -44,6 +44,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.quillandcell.portableden.input.COMBO_CHOICES
@@ -216,6 +217,11 @@ fun TouchControls(
 }
 
 @Composable
+private fun SliderRow(content: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+}
+
+@Composable
 private fun EditToolbar(
     selected: TouchElement?,
     layout: TouchLayout,
@@ -280,16 +286,22 @@ private fun EditToolbar(
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val size = @Composable {
             Text("Size", color = Color.White)
             Slider(
                 value = selected?.let { layout.placement(it).scale } ?: 1f,
                 onValueChange = onScale, valueRange = 0.5f..2f, enabled = selected != null,
-                modifier = Modifier.width(160.dp),
+                modifier = Modifier.width(150.dp),
             )
-            Text("Opacity", color = Color.White)
-            Slider(value = layout.opacity, onValueChange = onOpacity, valueRange = 0.1f..1f, modifier = Modifier.width(140.dp))
         }
+        val opacity = @Composable {
+            Text("Opacity", color = Color.White)
+            Slider(value = layout.opacity, onValueChange = onOpacity, valueRange = 0.1f..1f, modifier = Modifier.width(150.dp))
+        }
+        // Side by side when there's room, else (portrait, large text) one under the other.
+        val config = LocalConfiguration.current
+        if (config.screenWidthDp / config.fontScale >= 520) SliderRow { size(); opacity() }
+        else { SliderRow { size() }; SliderRow { opacity() } }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onReset) { Text("Reset layout", color = Color.White) }
             Button(onClick = onDone) { Text("Done") }

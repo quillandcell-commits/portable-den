@@ -138,8 +138,9 @@ object DenFamily {
             setPadding(dp(context, 2), 0, 0, dp(context, 10))
         })
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val cardWidth = (148 * context.resources.configuration.fontScale.coerceIn(1f, 1.6f)).toInt() // room for large text
         apps.forEachIndexed { i, app ->
-            row.addView(card(context, app, style), LinearLayout.LayoutParams(dp(context, 148), -2).apply {
+            row.addView(card(context, app, style), LinearLayout.LayoutParams(dp(context, cardWidth), -2).apply {
                 if (i > 0) leftMargin = dp(context, 10)
             })
         }
@@ -164,10 +165,11 @@ object DenFamily {
         c.addView(iconView(context, app, 56), LinearLayout.LayoutParams(dp(context, 56), dp(context, 56)).apply {
             bottomMargin = dp(context, 10)
         })
-        c.addView(text(context, app.name, 15f, style.text, bold = true).apply { gravity = Gravity.CENTER; maxLines = 1 })
+        c.addView(text(context, app.name, 15f, style.text, bold = true).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         c.addView(text(context, app.tagline, 12f, style.textDim).apply {
             gravity = Gravity.CENTER
             setLines(2)
+            ellipsize = android.text.TextUtils.TruncateAt.END
         })
         c.addView(text(context, actionLabel(context, app), 13f, style.onAccent, bold = true).apply {
             gravity = Gravity.CENTER

@@ -92,8 +92,8 @@ data class GamepadProfile(
         rightTrigger = rightTrigger.takeIf { it != button },
     )
 
-    /** Buttons nothing presses (shown as a warning in the remap screen). */
-    fun unboundButtons(): List<PspButton> = PspButton.entries.filter { inputsFor(it).isEmpty() }
+    /** Buttons nothing presses; a tap on Select always works (shown as a warning in the remap screen). */
+    fun unboundButtons(): List<PspButton> = PspButton.entries.filter { it != PspButton.SELECT && inputsFor(it).isEmpty() }
 
     /**
      * This controller's stick settings (deadzone, range: they depend on the hardware) with the
@@ -335,7 +335,7 @@ class GamepadInput(var profile: GamepadProfile) {
             else -> null
         }
         private val HANDLED_EXTRA = setOf(
-            Keys.BUTTON_SELECT, Keys.BUTTON_MODE, Keys.BUTTON_R1,
+            Keys.BUTTON_SELECT, Keys.BUTTON_MODE, Keys.BUTTON_START, Keys.BUTTON_L1, Keys.BUTTON_R1,
             Keys.BUTTON_A, Keys.BUTTON_B, Keys.BUTTON_X, Keys.BUTTON_Y,
         )
     }

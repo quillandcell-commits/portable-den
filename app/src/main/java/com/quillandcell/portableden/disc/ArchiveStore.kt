@@ -63,6 +63,8 @@ class ArchiveStore(private val context: Context) {
             File(partial, MARKER).writeText(start.path)
             if (!partial.renameTo(dir)) throw UnpackError("Couldn't finish unpacking $fileName.")
             return start
+        } catch (e: OutOfMemoryError) {
+            throw UnpackError(tooBig(fileName))
         } catch (e: Exception) {
             throw friendly(e, fileName)
         } finally {
@@ -139,11 +141,13 @@ class ArchiveStore(private val context: Context) {
                 .format((bytes + SPARE) / 1e9, root.usableSpace / 1e9))
     }
 
+    private fun tooBig(name: String) = "$name was packed with settings that need too much memory for this phone. Pack it again with normal settings, or use .chd."
+
     private fun friendly(e: Exception, name: String): Exception = when {
         e is UnpackError || e is CancellationException -> e
         e is PasswordRequiredException || e.message?.contains("password", true) == true ->
             UnpackError("$name is password-protected, or uses a compression Portable Den can't open. Extract it on a computer first.")
-        e is MemoryLimitException -> UnpackError("$name was packed with settings that need too much memory for a phone. Pack it again with normal settings, or use .chd.")
+        e is MemoryLimitException -> UnpackError(tooBig(name))
         e.message?.contains("ENOSPC") == true -> UnpackError("The phone ran out of space while unpacking $name.")
         else -> UnpackError("$name is damaged or incomplete.")
     }

@@ -25,13 +25,15 @@ EmuSession& EmuSession::instance() {
 uintptr_t EmuSession::currentFramebuffer() { return instance().renderer_.hwFramebuffer(); }
 
 // ------------------------------------------------------------------ thread plumbing
-void EmuSession::post(std::function<void()> fn) {
-    if (!running_) return;
+bool EmuSession::post(std::function<void()> fn) {
     {
+        // stop() clears running_ under the same lock, so whatever gets in here is always run.
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_) return false;
         commands_.push_back(std::move(fn));
     }
     cv_.notify_all();
+    return true;
 }
 
 template <typename R>
@@ -39,7 +41,7 @@ R EmuSession::call(std::function<R()> fn) {
     if (!running_) return R();  // never block on a thread that isn't there
     auto task = std::make_shared<std::packaged_task<R()>>(std::move(fn));
     auto fut = task->get_future();
-    post([task] { (*task)(); });
+    if (!post([task] { (*task)(); })) return R();  // stopping: nobody would ever answer
     return fut.get();
 }
 
@@ -72,9 +74,9 @@ bool EmuSession::start(const std::string& coreLib, const std::string& systemDir,
 }
 
 void EmuSession::stop() {
-    if (!running_.exchange(false)) return;  // new posts are ignored from here on
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_.exchange(false)) return;  // new posts are refused from here on
         quit_ = true;
     }
     cv_.notify_all();
@@ -85,6 +87,8 @@ std::string EmuSession::loadGame(const std::string& path) {
     if (!running_) return "emulator not started";
     return call<std::string>([this, path]() -> std::string {
         std::string err;
+        // One game per process: the core can't start a second one cleanly.
+        if (host().isGameLoaded()) return host().gamePath() == path ? "" : "Another game is still open. Close it and try again.";
         if (!host().loadGame(nullptr, 0, path, &err)) return err;
         if (host().usesHwRender()) {
             auto av = host().avInfo();
@@ -128,7 +132,7 @@ void EmuSession::setOption(const std::string& key, const std::string& value) { h
 void EmuSession::setSurface(ANativeWindow* window) {
     if (!running_) return;
     if (window) ANativeWindow_acquire(window);
-    post([this, window] {
+    const bool posted = post([this, window] {
         if (window) {
             egl_.attachWindow(window);
             ANativeWindow_release(window);  // EglContext holds its own reference
@@ -138,6 +142,7 @@ void EmuSession::setSurface(ANativeWindow* window) {
             egl_.detachWindow();
         }
     });
+    if (!posted && window) ANativeWindow_release(window);
     if (!window) {
         // surfaceDestroyed() must not return before we stop using the window.
         call<bool>([] { return true; });
@@ -220,6 +225,8 @@ bool readState(const std::string& path, std::vector<uint8_t>& out) {
 }  // namespace
 
 bool EmuSession::saveState(const std::string& path) {
+    // Leaving the game can ask for the same slot twice at once (going to the background, then closing).
+    std::lock_guard<std::mutex> one(saveMutex_);
     std::vector<uint8_t> data;
     if (!call<bool>([&] { return host().bootState() == 1 && host().serialize(data); })) return false;
     return writeState(path, data);

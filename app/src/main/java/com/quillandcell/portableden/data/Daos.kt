@@ -133,6 +133,9 @@ interface ControllerProfileDao {
     @Query("SELECT * FROM controller_profiles ORDER BY is_builtin DESC, name")
     fun observeAll(): Flow<List<ControllerProfile>>
 
+    @Query("SELECT * FROM controller_profiles")
+    suspend fun observeAllOnce(): List<ControllerProfile>
+
     @Query("SELECT * FROM controller_profiles WHERE device_descriptor = :descriptor LIMIT 1")
     suspend fun forDevice(descriptor: String): ControllerProfile?
 

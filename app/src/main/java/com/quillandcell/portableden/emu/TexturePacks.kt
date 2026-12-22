@@ -27,6 +27,21 @@ object TexturePacks {
         return target.takeIf { it.path.startsWith(base) }
     }
 
+    /** An import is unpacked here first: a pack is only installed once all of it has arrived. */
+    fun staging(filesDir: File) = File(root(filesDir), ".import-${System.nanoTime()}").apply { mkdirs() }
+
+    /** Moves a finished import into place (or drops it if [complete] is false). @return true if it is installed. */
+    fun finish(filesDir: File, staged: File, complete: Boolean): Boolean = try {
+        complete && staged.walkTopDown().filter { it.isFile }.toList().all { f ->
+            val to = File(root(filesDir), f.relativeTo(staged).path)
+            to.parentFile?.mkdirs()
+            if (to.isDirectory) to.deleteRecursively()
+            f.renameTo(to) || runCatching { f.copyTo(to, overwrite = true) }.isSuccess
+        }
+    } finally {
+        staged.deleteRecursively()
+    }
+
     data class Pack(val name: String, val bytes: Long, val files: Int)
 
     /** Installed packs: one folder per game. */

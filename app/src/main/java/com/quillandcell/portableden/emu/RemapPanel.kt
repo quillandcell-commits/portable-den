@@ -106,11 +106,11 @@ fun RemapPanel(
                 Text(
                     when {
                         active -> "Press a button…"
-                        inputs.isEmpty() -> "—"
+                        inputs.isEmpty() -> if (button == PspButton.SELECT) "Select (tap)" else "—"
                         else -> inputs.joinToString(" / ") { keyName(it) }
                     },
                     modifier = Modifier.weight(1f),
-                    color = if (inputs.isEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    color = if (inputs.isEmpty() && button != PspButton.SELECT) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 )
                 if (inputs.isNotEmpty()) TextButton(onClick = { actions.clearBinding(button) }) { Text("Clear") }
             }

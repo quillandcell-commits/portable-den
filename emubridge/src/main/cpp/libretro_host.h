@@ -83,6 +83,7 @@ public:
 
     bool isOpen() const { return handle_ != nullptr; }
     bool isGameLoaded() const { return gameLoaded_; }
+    const std::string& gamePath() const { return romPath_; }
     bool usesHwRender() const { return hwRequested_; }
     const retro_hw_render_callback& hwRender() const { return hw_; }
     retro_system_av_info avInfo() const { return av_; }

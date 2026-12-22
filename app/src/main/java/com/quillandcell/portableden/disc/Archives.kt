@@ -39,7 +39,8 @@ class Archive private constructor(private val zip: ZipFile?, private val seven: 
     }
 
     companion object {
-        private const val MAX_MEMORY_KB = 192 * 1024 // normal 7z settings use far less
+        /** Unpacking a .7z holds its dictionary in the app's own memory. Normal 7z settings use 16-64 MB. */
+        private val MAX_MEMORY_KB = (Runtime.getRuntime().maxMemory() / 2 / 1024).coerceIn(48L * 1024, 192L * 1024).toInt()
         val EXTENSIONS = setOf("zip", "7z")
 
         fun isArchive(fileName: String) = !fileName.startsWith(".") && fileName.substringAfterLast('.', "").lowercase() in EXTENSIONS

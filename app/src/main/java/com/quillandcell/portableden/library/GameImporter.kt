@@ -38,6 +38,8 @@ class GameImporter(private val context: Context, private val db: AppDatabase) {
             Result.Unreadable(name)
         } catch (e: java.io.FileNotFoundException) {
             Result.Unreadable(name)
+        } catch (e: java.io.IOException) {
+            Result.NotAGame(name)
         }
     }
 
@@ -49,6 +51,10 @@ class GameImporter(private val context: Context, private val db: AppDatabase) {
         } catch (e: SecurityException) {
             return Result.Unreadable(name)
         } catch (e: java.io.IOException) {
+            null
+        } catch (e: RuntimeException) { // a damaged archive
+            null
+        } catch (e: OutOfMemoryError) {
             null
         } ?: return Result.NotAGame(name)
         if (inside.isProgram) {

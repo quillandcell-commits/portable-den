@@ -20,6 +20,7 @@ class SaveStateRepository(context: Context, private val db: AppDatabase) {
 
     fun list(game: Game): List<SaveSlots.Info> = SaveSlots.list(filesDir, game.saveKey)
 
+    @Synchronized
     fun save(game: Game, slot: Int): Boolean {
         val state = SaveSlots.stateFile(filesDir, game.saveKey, slot)
         state.parentFile?.mkdirs()
@@ -33,6 +34,7 @@ class SaveStateRepository(context: Context, private val db: AppDatabase) {
      * The Recovery slot is written while playing, so a crash mid-write must never leave a broken
      * file behind: write next to it, then swap it in.
      */
+    @Synchronized
     fun saveRecovery(game: Game): Boolean {
         val state = SaveSlots.stateFile(filesDir, game.saveKey, SaveSlots.RECOVERY)
         state.parentFile?.mkdirs()

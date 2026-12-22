@@ -3,6 +3,8 @@ package com.quillandcell.portableden.emu
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.text.format.DateUtils
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -314,13 +316,16 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 Text("Move, resize or hide buttons, tune the stick, and turn on combo buttons (one touch = two buttons, e.g. L+R).",
                     style = MaterialTheme.typography.bodySmall)
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().toggleable(value = model.tilt, role = Role.Switch, onValueChange = actions::setTilt),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
                         Text("Tilt steering")
                         Text("Tilt the phone to move the stick. However you hold it when you resume counts as level.",
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    Switch(checked = model.tilt, onCheckedChange = actions::setTilt)
+                    Switch(checked = model.tilt, onCheckedChange = null)
                 }
                 if (model.tilt) {
                     Text("Full stick at ${model.tiltDegrees}°", style = MaterialTheme.typography.bodyMedium)

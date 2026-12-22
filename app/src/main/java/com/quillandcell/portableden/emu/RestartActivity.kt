@@ -31,10 +31,11 @@ class RestartActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_GAME_ID = "game_id"
+        private const val EXTRA_RESUME = "resume"
         private const val KEY_LAUNCHED = "launched"
 
-        fun intent(context: Context, gameId: Long) =
-            Intent(context, RestartActivity::class.java).putExtra(EXTRA_GAME_ID, gameId)
+        fun intent(context: Context, gameId: Long, resume: Boolean = true) =
+            Intent(context, RestartActivity::class.java).putExtra(EXTRA_GAME_ID, gameId).putExtra(EXTRA_RESUME, resume)
     }
 
     private var launched = false
@@ -56,7 +57,7 @@ class RestartActivity : ComponentActivity() {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     CircularProgressIndicator()
-                    Text("Applying graphics settings…", color = Color.White)
+                    Text("One moment…", color = Color.White)
                 }
             }
         }
@@ -65,7 +66,10 @@ class RestartActivity : ComponentActivity() {
             delay(150) // the old game screen needs a moment to reach onDestroy
             withContext(Dispatchers.IO) { EmuProcess.awaitExit(this@RestartActivity) }
             launched = true
-            startActivity(EmulationActivity.intent(this@RestartActivity, gameId, resume = true))
+            startActivity(EmulationActivity.intent(this@RestartActivity, gameId, intent.getBooleanExtra(EXTRA_RESUME, true)).apply {
+                // A game opened from another app: its read permission travels along.
+                intent.data?.let { setDataAndType(it, intent.type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            })
             finish()
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)

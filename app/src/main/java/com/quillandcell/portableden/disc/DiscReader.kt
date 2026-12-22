@@ -47,10 +47,10 @@ class CsoReader(private val file: DiscReader) : DiscReader {
         if (magic != "CISO" && !lz4) throw IOException("Not a CSO file")
         size = le64(h, 8)
         blockSize = le32(h, 16)
-        if (h[20].toInt() > 1 || blockSize !in 2048..(1 shl 20) || Integer.bitCount(blockSize) != 1 ||
+        shift = h[21].toInt() and 0xFF
+        if ((h[20].toInt() and 0xFF) > 1 || shift > 16 || blockSize !in 2048..(1 shl 20) || Integer.bitCount(blockSize) != 1 ||
             size <= 0 || size / blockSize > 4_000_000
         ) throw IOException("Unsupported CSO file")
-        shift = h[21].toInt()
         cache = ByteArray(blockSize)
     }
 
@@ -65,8 +65,8 @@ class CsoReader(private val file: DiscReader) : DiscReader {
         if (a < 0) { // top bit: stored raw
             if (file.read(from, cache, want) != want) throw IOException("Damaged CSO file")
         } else {
+            if (to - from !in 1L..blockSize * 2L + 64) throw IOException("Damaged CSO file")
             val len = (to - from).toInt()
-            if (len !in 1..blockSize * 2 + 64) throw IOException("Damaged CSO file")
             val packed = ByteArray(len)
             val got = file.read(from, packed, len)
             if (lz4) {
@@ -134,4 +134,5 @@ internal object Lz4 {
 
 internal fun le16(b: ByteArray, o: Int) = (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
 internal fun le32(b: ByteArray, o: Int) = le16(b, o) or (le16(b, o + 2) shl 16)
+internal fun u32(b: ByteArray, o: Int) = le32(b, o).toLong() and 0xFFFFFFFFL
 internal fun le64(b: ByteArray, o: Int) = (le32(b, o).toLong() and 0xFFFFFFFFL) or (le32(b, o + 4).toLong() shl 32)

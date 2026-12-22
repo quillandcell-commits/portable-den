@@ -69,6 +69,7 @@ jintArray nCaptureFrame(JNIEnv* env, jclass) {
     unsigned w = 0, h = 0;
     if (!EmuSession::instance().captureFrame(argb, w, h) || argb.empty()) return nullptr;
     jintArray out = env->NewIntArray(static_cast<jsize>(argb.size() + 2));
+    if (!out) return nullptr;  // not enough memory: the pending OutOfMemoryError reaches Kotlin
     jint wh[2] = {static_cast<jint>(w), static_cast<jint>(h)};
     env->SetIntArrayRegion(out, 0, 2, wh);
     env->SetIntArrayRegion(out, 2, static_cast<jsize>(argb.size()), reinterpret_cast<const jint*>(argb.data()));
@@ -86,6 +87,7 @@ jlongArray nGetStats(JNIEnv* env, jclass) {
     return out;
 }
 
+jboolean nContextLost(JNIEnv*, jclass) { return EmuSession::instance().contextLost(); }
 void nSetScreenFilter(JNIEnv*, jclass, jint filter) { EmuSession::instance().setScreenFilter(filter); }
 void nSetVolume(JNIEnv*, jclass, jfloat v) { EmuSession::instance().setVolume(v); }
 
@@ -118,6 +120,7 @@ const JNINativeMethod kMethods[] = {
     {"nativeGetStats", "()[J", (void*)nGetStats},
     {"nativeGetRumble", "(I)I", (void*)nGetRumble},
     {"nativeSetScreenFilter", "(I)V", (void*)nSetScreenFilter},
+    {"nativeContextLost", "()Z", (void*)nContextLost},
     {"nativeSetVolume", "(F)V", (void*)nSetVolume},
     {"nativeCoreName", "()Ljava/lang/String;", (void*)nCoreName},
 };

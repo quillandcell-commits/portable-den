@@ -61,7 +61,9 @@ bool EglContext::attachWindow(ANativeWindow* window) {
     nativeWindow_ = window;
     window_ = eglCreateWindowSurface(display_, config_, window, nullptr);
     if (window_ == EGL_NO_SURFACE || !eglMakeCurrent(display_, window_, window_, context_)) {
-        LOGE("window surface failed: 0x%x", eglGetError());
+        const EGLint err = eglGetError();
+        LOGE("window surface failed: 0x%x", err);
+        if (err == EGL_CONTEXT_LOST) lost_ = true;
         detachWindow();
         return false;
     }
@@ -81,6 +83,7 @@ bool EglContext::swap() {
     if (!eglSwapBuffers(display_, window_)) {
         EGLint err = eglGetError();
         LOGW("eglSwapBuffers failed: 0x%x", err);
+        if (err == EGL_CONTEXT_LOST) lost_ = true;
         if (err == EGL_BAD_SURFACE || err == EGL_BAD_NATIVE_WINDOW) detachWindow();
         return false;
     }

@@ -253,7 +253,7 @@ private fun TileView(t: Tile, modifier: Modifier) {
             contentAlignment = Alignment.Center,
         ) { Text(t.icon, fontSize = 18.sp) }
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
-            Text(t.title, color = Den.TEXT, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(t.title, color = Den.TEXT, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(t.sub, color = Den.TEXT_DIM, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }

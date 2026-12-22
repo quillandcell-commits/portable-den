@@ -28,6 +28,7 @@ import com.quillandcell.portableden.emu.TexturePacks
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import com.quillandcell.portableden.saves.BackupArchive
+import com.quillandcell.portableden.saves.GameExtras
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -69,10 +70,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val scanLock = Mutex()
     private val covers = CoverStore(app)
     private val coverLock = Mutex()
+    private val backupLock = Mutex()
 
     private val files: File = app.filesDir
     private val settings = AppSettings(app)
     private val profiles = ProfileRepository(db)
+    private val extras = GameExtras(db, app.filesDir)
 
     /** Settings → Texture packs. */
     val textures = MutableStateFlow(TextureState())
@@ -134,12 +137,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun scanFolders(folders: List<LibraryFolder>, quiet: Boolean) = scanLock.withLock {
-        var added = 0; var missing = 0; var failed = 0
+        var added = 0; var missing = 0; var failed = 0; var damaged = 0
         for (folder in folders) {
             val result = runCatching {
                 scanner.scan(folder) { p -> status.update { it.copy(scanning = p) } }
             }.getOrNull()
-            if (result == null) failed++ else { added += result.added; missing += result.missing }
+            if (result == null) failed++ else { added += result.added; missing += result.missing; damaged += result.damaged }
         }
         val msg = when {
             failed > 0 -> "Couldn't read $failed folder(s). Remove and add them again to re-grant access."
@@ -147,9 +150,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             else -> buildString {
                 append(if (added == 0) "No new games" else "Added $added game${if (added == 1) "" else "s"}")
                 if (missing > 0) append(" · $missing no longer found")
+                if (damaged > 0) append(" · $damaged file${if (damaged == 1) "" else "s"} can't be read: copy ${if (damaged == 1) "it" else "them"} again")
             }
         }
         status.update { it.copy(scanning = null, message = msg ?: it.message) }
+        runCatching { extras.applyWaiting() }
         matchCovers()
         downloadCovers()
     }
@@ -217,6 +222,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                             ensureActive()
                             val (name, games) = todo.getOrNull(next.getAndIncrement()) ?: break
                             if (settings.coverDownload != true || settings.coversPaused) break
+                            if (settings.coverWifiOnly && !covers.onUnmeteredNetwork()) break // Wi-Fi dropped: the rest waits
                             runCatching { covers.download(name).toString() }
                                 .onSuccess { uri ->
                                     got.incrementAndGet()
@@ -287,14 +293,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val newest = listOf("saves/PSP/SAVEDATA", "states").flatMap { File(files, it).walkTopDown().filter { f -> f.isFile }.toList() }
             .maxOfOrNull { it.lastModified() } ?: 0L
         if (!force && newest <= settings.lastAutoBackupAt) return@launch
-        val ok = runCatching {
-            val titles = db.games().observeLibraryOnce().associate { it.saveKey to it.displayTitle }
-            val config = backupConfig()
-            resolver.openOutputStream(Uri.parse(target), "wt")?.use { BackupArchive.write(files, it, titles, config) }
-                ?: error("can't open")
-        }.isSuccess
-        if (ok) settings.lastAutoBackupAt = System.currentTimeMillis()
-        else status.update { it.copy(message = "Automatic backup failed: choose the backup file again in Settings.") }
+        if (backupLock.isLocked && !force) return@launch
+        val startedAt = System.currentTimeMillis()
+        val ok = runCatching { writeBackup(Uri.parse(target)) }.isSuccess
+        if (ok) settings.lastAutoBackupAt = startedAt
+        else status.update { it.copy(message = "Automatic backup failed. Check your free space, or choose the backup file again in Settings.") }
         if (ok && force) status.update { it.copy(message = "Automatic backup is on") }
     }
 
@@ -305,7 +308,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Copies a pack folder into Portable Den. [discId]: the game to use it for when the pack doesn't say. */
     fun importTextureFolder(treeUri: Uri, discId: String? = null) = viewModelScope.launch(Dispatchers.IO) {
-        val root = TexturePacks.root(files).apply { mkdirs() }
+        val root = TexturePacks.staging(files)
         val packName = SafTree.displayName(resolver, treeUri)
         var count = 0
         val ok = runCatching {
@@ -317,12 +320,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 if (++count % 25 == 0) textures.update { it.copy(importing = "$packName · $count files") }
             }
         }.isSuccess && count > 0
-        finishImport(packName, count, ok)
+        finishImport(packName, count, TexturePacks.finish(files, root, ok))
     }
 
     /** A pack as one .zip or .7z (folders inside are kept). */
     fun importTextureFile(uri: Uri, discId: String? = null) = viewModelScope.launch(Dispatchers.IO) {
-        val root = TexturePacks.root(files).apply { mkdirs() }
+        val root = TexturePacks.staging(files)
         val name = GameFiles.displayName(resolver, uri) ?: "pack.zip"
         var count = 0
         val ok = runCatching {
@@ -335,7 +338,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }.isSuccess && count > 0
-        finishImport(name, count, ok)
+        finishImport(name, count, TexturePacks.finish(files, root, ok))
     }
 
     private fun finishImport(name: String, count: Int, ok: Boolean) {
@@ -433,7 +436,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /** "Open a single file": record it (no folder) and hand back its id for launching. */
     fun openSingleFile(uri: Uri, onReady: (Long) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
         when (val r = GameImporter(getApplication(), db).import(uri, preferLibraryCopy = false)) {
-            is GameImporter.Result.Ok -> withContext(Dispatchers.Main) { onReady(r.gameId) }
+            is GameImporter.Result.Ok -> { runCatching { extras.applyWaiting() }; withContext(Dispatchers.Main) { onReady(r.gameId) } }
             is GameImporter.Result.NotAGame ->
                 status.update { it.copy(message = "${r.name} isn't a game Portable Den can play (.iso, .cso, .zso, .chd, .pbp, .elf or .prx, also inside a .zip or .7z)") }
             is GameImporter.Result.Unreadable ->
@@ -454,6 +457,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         "settings.txt" to BackupArchive.encodeSettings(settings.exportPortable()),
         "touch-landscape.txt" to profiles.touchLayout(portrait = false).encode(),
         "touch-portrait.txt" to profiles.touchLayout(portrait = true).encode(),
+        "games.json" to extras.export(),
     )
 
     /** @return true if the backup carried any config (backups made before v1.1 don't). */
@@ -463,6 +467,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         config["touch-portrait.txt"]?.let {
             profiles.saveTouchLayout(TouchLayout.decode(it, TouchLayout.PORTRAIT_DEFAULT), portrait = true)
         }
+        config["games.json"]?.let { extras.restore(it) }
         return config.isNotEmpty()
     }
 
@@ -477,13 +482,17 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val view: StateFlow<LibraryViewMode> = _view
     fun setView(v: LibraryViewMode) { settings.libraryView = v; _view.value = v }
 
+    private suspend fun writeBackup(target: Uri): BackupArchive.Summary = backupLock.withLock {
+        val titles = db.games().observeLibraryOnce().associate { it.saveKey to it.displayTitle }
+        BackupArchive.writeSafely(files, File(getApplication<Application>().cacheDir, "backup.zip"), titles, backupConfig()) {
+            resolver.openOutputStream(target, "wt") ?: error("Can't write there")
+        }
+    }
+
     /** Writes all game saves + save states into one .zip the player chose (SAF). */
     fun exportBackup(target: Uri) = viewModelScope.launch(Dispatchers.IO) {
         val msg = runCatching {
-            val titles = db.games().observeLibraryOnce().associate { it.saveKey to it.displayTitle }
-            val config = backupConfig()
-            val out = resolver.openOutputStream(target, "wt") ?: error("Can't write there")
-            val summary = out.use { BackupArchive.write(getApplication<Application>().filesDir, it, titles, config) }
+            val summary = writeBackup(target)
             "Backed up ${summary.files} file${if (summary.files == 1) "" else "s"} " +
                 "(%.1f MB) plus your settings and button layouts".format(summary.bytes / 1_048_576.0)
         }.getOrElse { "Backup failed: ${it.message}" }

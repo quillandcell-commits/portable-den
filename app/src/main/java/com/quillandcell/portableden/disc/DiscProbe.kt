@@ -17,6 +17,8 @@ class DiscInfo(
     /** The game's own PNG icon, or null. */
     val icon: ByteArray?,
     val homebrew: Boolean,
+    /** Tells apart files that carry no title or ID of their own ("" when they do). */
+    val fingerprint: String = "",
 )
 
 /** PARAM.SFO: the small key/value table every game carries. */
@@ -30,7 +32,7 @@ object ParamSfo {
             val e = 20 + i * 16
             if (e + 16 > b.size) break
             val k = keys + le16(b, e); val type = le16(b, e + 2); val len = le32(b, e + 4); val d = data + le32(b, e + 12)
-            if (k !in b.indices || d !in b.indices || len < 0 || d + len > b.size) continue
+            if (k !in b.indices || d !in b.indices || len < 0 || len > b.size - d) continue
             var kEnd = k
             while (kEnd < b.size && b[kEnd] != 0.toByte()) kEnd++
             val key = String(b, k, kEnd - k, Charsets.UTF_8)
@@ -48,11 +50,11 @@ object Iso9660 {
     fun file(disc: DiscReader, path: String, maxBytes: Int): ByteArray? {
         val pvd = disc.bytes(16L * SECTOR, SECTOR)
         if (String(pvd, 1, 5, Charsets.ISO_8859_1) != "CD001") return null
-        var lba = le32(pvd, 156 + 2); var len = le32(pvd, 156 + 10); var isDir = true
+        var lba = u32(pvd, 156 + 2); var len = le32(pvd, 156 + 10); var isDir = true
         for (name in path.split('/')) {
             if (!isDir || len !in 1..(4 shl 20)) return null
             val dir = ByteArray(len)
-            if (disc.read(lba.toLong() * SECTOR, dir) != len) return null
+            if (disc.read(lba * SECTOR, dir) != len) return null
             var o = 0; var found = false
             while (o < len) {
                 val rec = dir[o].toInt() and 0xFF
@@ -62,7 +64,7 @@ object Iso9660 {
                 if (33 + nameLen <= rec) {
                     val entry = String(dir, o + 33, nameLen, Charsets.ISO_8859_1).substringBefore(';')
                     if (entry.equals(name, ignoreCase = true)) {
-                        lba = le32(dir, o + 2); len = le32(dir, o + 10); isDir = dir[o + 25].toInt() and 2 != 0
+                        lba = u32(dir, o + 2); len = le32(dir, o + 10); isDir = dir[o + 25].toInt() and 2 != 0
                         found = true; break
                     }
                 }
@@ -71,7 +73,7 @@ object Iso9660 {
             if (!found) return null
         }
         if (isDir || len < 0 || len > maxBytes) return null
-        return disc.bytes(lba.toLong() * SECTOR, len)
+        return disc.bytes(lba * SECTOR, len)
     }
 }
 
@@ -79,6 +81,8 @@ object Iso9660 {
 object DiscProbe {
     val EXTENSIONS = setOf("iso", "cso", "zso", "chd", "pbp", "elf", "prx")
     private const val MAX_ICON = 1 shl 20
+    private val SAMPLE_IDS = setOf("UCJS10041", "NPUG80000")
+    private val PRODUCT_CODE = Regex("""[UN][A-Z]{3}\d{5}""")
     private val PNG = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
 
     fun isCandidate(fileName: String): Boolean =
@@ -86,6 +90,16 @@ object DiscProbe {
 
     /** @return null if [file] isn't something the core can play. [chd] opens a .chd (needs native code). */
     fun probe(file: DiscReader, chd: () -> DiscReader? = { null }): DiscInfo? {
+        // Damaged files can hold any number anywhere: whatever that trips over means "not a game".
+        val info = try { look(file, chd) } catch (_: RuntimeException) { null } ?: return null
+        if (info.discId.isNotEmpty() || info.title.isNotEmpty()) return info
+        val start = ByteArray(minOf(file.size, 64L * 1024).toInt())
+        val n = file.read(0, start)
+        val crc = CRC32().apply { update(start, 0, n) }.value
+        return DiscInfo(info.container, "", "", info.version, info.icon, info.homebrew, "%08x-%d".format(crc, file.size))
+    }
+
+    private fun look(file: DiscReader, chd: () -> DiscReader?): DiscInfo? {
         if (file.size < 64) return null
         val head = file.bytes(0, 8)
         val magic = String(head, 0, 4, Charsets.ISO_8859_1)
@@ -109,7 +123,7 @@ object DiscProbe {
 
     private fun pbp(f: DiscReader): DiscInfo? {
         val h = f.bytes(0, 40)
-        val sfoAt = le32(h, 8).toLong(); val iconAt = le32(h, 12).toLong(); val pmfAt = le32(h, 16).toLong()
+        val sfoAt = u32(h, 8); val iconAt = u32(h, 12); val pmfAt = u32(h, 16)
         if (sfoAt < 40 || iconAt < sfoAt || pmfAt < iconAt || pmfAt > f.size) return null
         val sfo = if (iconAt - sfoAt in 20..65536) f.bytes(sfoAt, (iconAt - sfoAt).toInt()) else ByteArray(0)
         val icon = if (pmfAt - iconAt in 8..MAX_ICON) f.bytes(iconAt, (pmfAt - iconAt).toInt()) else null
@@ -122,8 +136,9 @@ object DiscProbe {
     private fun info(container: GameContainer, v: Map<String, String>, icon: ByteArray?): DiscInfo {
         val category = v["CATEGORY"].orEmpty()
         val id = v["DISC_ID"].orEmpty().uppercase().filter { it.isLetterOrDigit() }
-        // "MG" (memory stick game) is what homebrew uses, nearly always with the toolchain's sample ID.
-        val homebrew = category == "MG" || id.length != 9 || id == "UCJS10041"
+        // "MG" (memory stick game) is what homebrew uses, nearly always with the toolchain's sample ID. Some
+        // downloaded games use it too, with a real product code.
+        val homebrew = id.length != 9 || id in SAMPLE_IDS || (category == "MG" && !PRODUCT_CODE.matches(id))
         return DiscInfo(
             container, v["TITLE"].orEmpty().replace('\n', ' ').trim(), if (homebrew) "" else id,
             v["DISC_VERSION"].orEmpty(), icon?.takeIf { it.size > 8 && it.copyOf(4).contentEquals(PNG) }, homebrew,
@@ -133,7 +148,7 @@ object DiscProbe {
     /** Names a game's saves, states, icon and settings. Stable when the file moves or is converted. */
     fun saveKey(info: DiscInfo, fileName: String, parentFolder: String): String {
         if (info.discId.isNotEmpty()) return info.discId
-        val seed = info.title.ifEmpty { if (fileName.equals("EBOOT.PBP", true)) parentFolder else fileName }
+        val seed = info.title.ifEmpty { info.fingerprint }.ifEmpty { if (fileName.equals("EBOOT.PBP", true)) parentFolder else fileName }
         return "HB-%08X".format(CRC32().apply { update(seed.lowercase().toByteArray()) }.value)
     }
 }

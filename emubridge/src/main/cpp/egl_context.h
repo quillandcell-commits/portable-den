@@ -5,6 +5,8 @@
 
 #include <EGL/egl.h>
 
+#include <atomic>
+
 #include "libretro/libretro.h"
 
 struct ANativeWindow;
@@ -19,6 +21,7 @@ public:
     void detachWindow();
     bool hasWindow() const { return window_ != EGL_NO_SURFACE; }
     bool swap();
+    bool lost() const { return lost_; }  // the driver was reset; this context is dead for good
     void surfaceSize(int& w, int& h) const;
     void setSwapInterval(int interval);
 
@@ -32,6 +35,7 @@ private:
     EGLSurface pbuffer_ = EGL_NO_SURFACE;
     EGLSurface window_ = EGL_NO_SURFACE;
     ANativeWindow* nativeWindow_ = nullptr;
+    std::atomic<bool> lost_{false};
 };
 
 }  // namespace pocket

@@ -38,3 +38,4 @@ __pycache__/
 # Store listing drafts and private notes
 /store/
 /tools/*.ps1
+ru2.log

@@ -54,6 +54,8 @@ public:
     // See GlRenderer::Filter. Applies from the next frame.
     void setScreenFilter(int filter) { filter_.store(filter, std::memory_order_relaxed); }
     void setVolume(float v) { audio_.setVolume(v); }
+    // The graphics driver was reset: nothing can be drawn any more in this process.
+    bool contextLost() const { return egl_.lost(); }
     // The app rewrote this game's cheat file.
     bool reloadCheats();
 
@@ -68,7 +70,8 @@ private:
     EmuSession() = default;
     void threadMain(std::promise<std::string> started, std::string coreLib, std::string systemDir,
                     std::string saveDir);
-    void post(std::function<void()> fn);
+    /** False if the session is stopping: [fn] will never run. */
+    bool post(std::function<void()> fn);
     template <typename R> R call(std::function<R()> fn);
     void drainCommands();
     void presentIfPossible();
@@ -80,6 +83,7 @@ private:
 
     std::thread thread_;
     std::mutex mutex_;
+    std::mutex saveMutex_;  // one state is written at a time, in the order they were asked for
     std::condition_variable cv_;
     std::deque<std::function<void()>> commands_;
     bool quit_ = false;

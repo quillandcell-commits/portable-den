@@ -59,9 +59,8 @@
             android:name=".emu.EmulationActivity"
             android:exported="false"
             android:process=":emu"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|touchscreen|mcc|mnc|colorMode"
             android:resizeableActivity="true"
-            android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.PortableDen.Fullscreen"
             tools:ignore="DiscouragedApi" />
         <!-- Launch from frontends (ES-DE, Daijisho, Beacon) and file managers: ACTION_VIEW with a
@@ -70,7 +69,7 @@
             android:name=".launch.ExternalLaunchActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|touchscreen|mcc|mnc|colorMode"
             android:theme="@style/Theme.PortableDen.Fullscreen">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -88,8 +87,7 @@
             android:name=".emu.RestartActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
-            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|touchscreen|mcc|mnc|colorMode"
             android:theme="@style/Theme.PortableDen.Fullscreen"
             tools:ignore="DiscouragedApi" />
     </application>

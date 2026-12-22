@@ -47,12 +47,17 @@ bool OboeAudio::openLocked() {
 }
 
 void OboeAudio::stop() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    wanted_ = false;
-    if (stream_) {
-        stream_->stop();
-        stream_->close();
+    std::shared_ptr<oboe::AudioStream> old;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        wanted_ = false;
+        old = std::move(stream_);
         stream_.reset();
+    }
+    // Outside the lock: closing waits for the error callback, which takes the lock too.
+    if (old) {
+        old->stop();
+        old->close();
     }
 }
 
@@ -75,10 +80,11 @@ oboe::DataCallbackResult OboeAudio::onAudioReady(oboe::AudioStream*, void* audio
     return oboe::DataCallbackResult::Continue;
 }
 
-void OboeAudio::onErrorAfterClose(oboe::AudioStream*, oboe::Result error) {
+void OboeAudio::onErrorAfterClose(oboe::AudioStream* failed, oboe::Result error) {
     // Typically a headphone / Bluetooth route change: reopen on the new device.
     LOGW("audio stream closed (%s), reopening", oboe::convertToText(error));
     std::lock_guard<std::mutex> lock(mutex_);
+    if (stream_ && stream_.get() != failed) return;  // already replaced
     stream_.reset();
     drc_.reset();
     if (wanted_) openLocked();

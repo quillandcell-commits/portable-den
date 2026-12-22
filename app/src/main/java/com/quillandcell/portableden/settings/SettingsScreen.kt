@@ -253,7 +253,7 @@ fun SettingsScreen(vm: LibraryViewModel, onLicenses: () -> Unit, onBack: () -> U
                     TextButton(onClick = { saveZipWriter.launchSafely("Portable Den SAVEDATA.zip", context) }) { Text("Export all…") }
                 }
                 Text("Backup", style = MaterialTheme.typography.titleSmall)
-                Text("One .zip with every game save and save state (never the games themselves). Keep it on an SD card, " +
+                Text("One .zip with every game save and save state, plus your settings, button layouts, cheats, favourites and covers (never the games themselves). Keep it on an SD card, " +
                     "Google Drive or your PC, and restore it on a new phone.", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = {

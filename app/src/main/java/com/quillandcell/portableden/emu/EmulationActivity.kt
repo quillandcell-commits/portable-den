@@ -84,6 +84,8 @@ import com.quillandcell.portableden.saves.PlayTime
 import com.quillandcell.portableden.saves.SaveSlots
 import com.quillandcell.portableden.saves.SaveStateRepository
 import com.quillandcell.portableden.ui.PortableDenTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -110,6 +112,13 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         private const val RECOVERY_TICK_MS = 15_000L
         /** Total time the exit may take on the main thread (Android's ANR limit is 5 s). */
         private const val EXIT_BUDGET_MS = 3_500L
+
+        /** The game this process is running. It outlives the screen if Android recreates it. */
+        private class Session(val gameId: Long, val options: Map<String, String>, var playedMs: Long = 0)
+        private var session: Session? = null
+        private var live: EmulationActivity? = null
+        /** Saves started on the way to the background finish even if the screen is gone by then. */
+        private val saver = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /** [resume]: continue from the Auto slot even if auto-resume is off (used by "Restart to apply"). */
         fun intent(context: Context, gameId: Long, resume: Boolean = false) =
@@ -201,7 +210,10 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         override fun onInputDeviceChanged(deviceId: Int) = Unit
         override fun onInputDeviceRemoved(deviceId: Int) {
             pads.remove(deviceId)
-            if (lastPadDeviceId == deviceId) lastPadDeviceId = null
+            if (lastPadDeviceId == deviceId) {
+                lastPadDeviceId = null
+                if (remapping) closeRemap() else if (menuOpen) refreshMenuModel()
+            }
             if (touchVisibility == TouchVisibility.AUTO && pads.isEmpty()) touchVisible = true
             pushInput()
         }
@@ -212,18 +224,19 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         // The app is always dark, so the status bar icons must stay light even when the phone is in light mode.
         enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
+        // First of all, and not in the manifest: a fixed direction there flashed up before the player's own choice.
+        settings = AppSettings(this)
+        requestedOrientation = settings.orientation.activityInfo()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        settings = AppSettings(this)
         val db = (application as PortableDenApp).database
         profiles = ProfileRepository(db)
         saveStates = SaveStateRepository(this, db)
         touchVisibility = settings.touchVisibility
         touchVisible = touchVisibility != TouchVisibility.NEVER
-        requestedOrientation = settings.orientation.activityInfo()
 
         surfaceView = SurfaceView(this).also { it.holder.addCallback(this) }
         val overlay = ComposeView(this).apply { setContent { PortableDenTheme { Overlay() } } }
@@ -253,7 +266,11 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
 
         val gameId = intent.getLongExtra(EXTRA_GAME_ID, -1)
         forcedResume = intent.getBooleanExtra(EXTRA_RESUME, false)
+        val other = live?.takeIf { it !== this && !it.isDestroyed }
+        val busy = other != null || session?.let { it.gameId != gameId } == true
+        if (!busy) live = this
         lifecycleScope.launch {
+            if (busy) return@launch switchGame(other, gameId)
             val error = withContext(Dispatchers.IO) { boot(gameId) }
             if (error != null) {
                 phase = Phase.Failed(error)
@@ -276,6 +293,24 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         }
     }
 
+    /**
+     * A launcher opened a game while another one was still in the background. One process runs one
+     * game, so save the old one, let this process end and start the new game in a fresh one.
+     */
+    private suspend fun switchGame(other: EmulationActivity?, gameId: Long) {
+        val old = other?.game
+        if (other != null && old != null && other.gameLoaded && !other.restarting && settings.autoSaveOnExit) withContext(Dispatchers.IO) {
+            if (other.saveStates.save(old, SaveSlots.AUTO)) other.saveStates.record(old, SaveSlots.AUTO)
+        }
+        restarting = true
+        other?.restarting = true
+        startActivity(RestartActivity.intent(this, gameId, forcedResume).apply {
+            intent.data?.let { setDataAndType(it, intent.type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        })
+        other?.finish()
+        finish()
+    }
+
     /** @return null on success, else a message for the player. Runs on Dispatchers.IO. */
     private suspend fun boot(gameId: Long): String? {
         val db = (application as PortableDenApp).database
@@ -288,6 +323,15 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         layoutLandscape = profiles.touchLayout(portrait = false)
         layoutPortrait = profiles.touchLayout(portrait = true)
         layout = if (portrait) layoutPortrait else layoutLandscape
+        session?.takeIf { it.gameId == g.id }?.let { s ->
+            // Only the screen was recreated: the game is still here, exactly where it was.
+            runningOptions = s.options
+            playedMs = s.playedMs
+            cheats = db.cheats().forGame(g.id)
+            cheatsSupported = g.gameCode.isNotBlank()
+            NativeBridge.setFastForward(1)
+            return null
+        }
 
         val path = try {
             gamePath(g)
@@ -295,7 +339,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
             return e.message
         } ?: return "Portable Den can't open ${g.fileName}. It may have been moved or deleted. If it's still there, open Settings → Game folders and add the folder again."
         g = game ?: g
-        val version = runCatching { packageManager.getPackageInfo(packageName, 0).let { if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else 1L } }.getOrDefault(1L)
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).let { if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong() } }.getOrDefault(1L)
         val system = try {
             GameFiles.prepareSystem(this, version)
         } catch (e: java.io.IOException) {
@@ -311,6 +355,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         NativeBridge.loadGame(path)?.let { why ->
             return "${g.displayTitle} couldn't start: $why\n\nIf the file came from another tool, try a fresh copy of your disc."
         }
+        session = Session(g.id, runningOptions)
         NativeBridge.setScreenFilter(settings.screenFilter.nativeId)
         NativeBridge.setScaleMode(settings.scaleMode.nativeId)
         NativeBridge.setVolume(settings.gameVolume / 100f)
@@ -454,6 +499,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
             var lastTime = System.nanoTime()
             while (isActive) {
                 delay(500)
+                if (NativeBridge.contextLost()) { restartToApply(); return@launch } // graphics driver reset
                 if (!settings.showFps) { fpsText = null; continue }
                 val s = NativeBridge.stats()
                 val now = System.nanoTime()
@@ -493,7 +539,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         // Backgrounded: Android may kill us without onDestroy, so write the Auto slot now.
         if (!isFinishing && !restarting && gameLoaded && settings.autoSaveOnExit) {
             val g = game ?: return
-            lifecycleScope.launch(Dispatchers.IO) { if (saveStates.save(g, SaveSlots.AUTO)) saveStates.record(g, SaveSlots.AUTO) }
+            saver.launch { runCatching { if (saveStates.save(g, SaveSlots.AUTO)) saveStates.record(g, SaveSlots.AUTO) } }
         }
     }
 
@@ -501,6 +547,8 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         jobs.forEach { it.cancel() }
         getSystemService(InputManager::class.java).unregisterInputDeviceListener(inputListener)
         super.onDestroy()
+        if (live === this) live = null
+        if (!isFinishing) session?.playedMs = playedMs
         if (isFinishing) {
             updateRunning()
             // Everything that must happen on the way out (Auto-save, play time, battery-save flush
@@ -877,7 +925,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         val title = game?.displayTitle ?: "Game"
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) { runCatching { Screenshots.save(this@EmulationActivity, title) }.getOrDefault(false) }
-            showToast(if (ok) "Saved to Pictures/Portable Den" else "Couldn't save the picture")
+            showToast(if (ok) (if (Build.VERSION.SDK_INT >= 29) "Saved to Pictures/Portable Den" else "Picture saved in Android/data/$packageName/files/Pictures") else "Couldn't save the picture")
         }
     }
 

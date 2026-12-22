@@ -78,6 +78,9 @@ object NativeBridge {
     /** The cheat file for this game changed: read it again. */
     fun reloadCheats(): Boolean = nativeReloadCheats()
 
+    /** True after a graphics driver reset: only a fresh process can draw again. */
+    fun contextLost(): Boolean = nativeContextLost()
+
     fun stats(): EmuStats = EmuStats.from(nativeGetStats())
 
     /** Latest frame as ARGB pixels (top row first), or null before the first frame. */
@@ -104,6 +107,7 @@ object NativeBridge {
     @JvmStatic private external fun nativeRewindStep(): Int
     @JvmStatic private external fun nativeSetScaleMode(mode: Int)
     @JvmStatic private external fun nativeReloadCheats(): Boolean
+    @JvmStatic private external fun nativeContextLost(): Boolean
     @JvmStatic private external fun nativeCaptureFrame(): IntArray?
     @JvmStatic private external fun nativeGetStats(): LongArray
     @JvmStatic private external fun nativeGetRumble(port: Int): Int

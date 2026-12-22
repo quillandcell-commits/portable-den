@@ -18,7 +18,7 @@ import java.util.zip.ZipOutputStream
  */
 object BackupArchive {
     const val MANIFEST = "portableden-backup.txt"
-    private val ROOTS = listOf("saves", "states")
+    private val ROOTS = listOf("saves", "states", "covers")
 
     /**
      * What belongs in a backup: the memory stick's SAVEDATA, and states plus thumbnails. Installed
@@ -27,12 +27,13 @@ object BackupArchive {
     internal fun belongs(root: String, path: String): Boolean = when (root) {
         "saves" -> path.startsWith("PSP/SAVEDATA/") && !path.endsWith(".tmp")
         "states" -> path.endsWith(".state", ignoreCase = true) || path.endsWith(".png", ignoreCase = true)
+        "covers" -> '/' !in path && path.endsWith(".jpg", ignoreCase = true) // pictures the player chose
         else -> false
     }
 
     /** The only config entries written or accepted back (never files on disk: the caller applies them). */
-    val CONFIG_FILES = setOf("settings.txt", "touch-landscape.txt", "touch-portrait.txt")
-    private const val CONFIG_MAX_BYTES = 64 * 1024
+    val CONFIG_FILES = setOf("settings.txt", "touch-landscape.txt", "touch-portrait.txt", "games.json")
+    private const val CONFIG_MAX_BYTES = 8 * 1024 * 1024
 
     /** [config]: config file name -> text, from a restore (empty for backups made before v1.1). */
     data class Summary(val files: Int, val bytes: Long, val config: Map<String, String> = emptyMap())
@@ -98,7 +99,24 @@ object BackupArchive {
     }
 
     /**
-     * Restores a backup into [filesDir]. Only "saves/" and "states/" entries are accepted and
+     * Writes the whole backup to [temp] first and checks it, and only then hands it to [target], so a
+     * full disk or a closed app can never ruin the backup that is already there.
+     */
+    fun writeSafely(
+        filesDir: File, temp: File, titles: Map<String, String>, config: Map<String, String>, target: () -> OutputStream,
+    ): Summary = try {
+        temp.parentFile?.mkdirs()
+        val summary = temp.outputStream().use { write(filesDir, it, titles, config) }
+        val entries = java.util.zip.ZipFile(temp).use { it.size() }
+        check(entries >= summary.files + 1) { "the backup came out incomplete" }
+        target().use { out -> temp.inputStream().use { it.copyTo(out, 256 * 1024) } }
+        summary
+    } finally {
+        temp.delete()
+    }
+
+    /**
+     * Restores a backup into [filesDir]. Only "saves/", "states/" and "covers/" entries are accepted and
      * path traversal ("../") is rejected, so a crafted zip can't write anywhere else.
      * Existing files with the same name are replaced; everything else is left alone.
      */
@@ -122,7 +140,7 @@ object BackupArchive {
                     continue
                 }
                 val target = File(filesDir, e.name).canonicalFile
-                // Resolve first, then check: the real location must be inside saves/ or states/
+                // Resolve first, then check: the real location must be inside one of the roots
                 // ("saves/../system/x" resolves to system/ and is skipped), and be a file type we'd
                 // have written ourselves.
                 val root = ROOTS.firstOrNull {

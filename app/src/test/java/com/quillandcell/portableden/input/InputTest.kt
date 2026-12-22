@@ -14,7 +14,14 @@ class InputTest {
     }
 
     @Test fun everyButtonIsReachableOnAController() {
-        assertEquals(listOf(PspButton.SELECT), GamepadProfile().unboundButtons()) // Select is a tap
+        assertEquals(emptyList<PspButton>(), GamepadProfile().unboundButtons()) // Select is a tap
+    }
+
+    @Test fun shortcutsSurviveRemapping() {
+        val g = GamepadInput(GamepadProfile().unbind(PspButton.L).unbind(PspButton.START))
+        g.onKey(Keys.BUTTON_SELECT, true)
+        assertEquals(KeyResult.QUICK_LOAD, g.onKey(Keys.BUTTON_L1, true))
+        assertEquals(KeyResult.OPEN_MENU, g.onKey(Keys.BUTTON_START, true))
     }
 
     @Test fun selectTapsAndShortcuts() {
