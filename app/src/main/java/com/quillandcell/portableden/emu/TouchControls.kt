@@ -188,7 +188,8 @@ fun TouchControls(
                         val label = measurer.measure(
                             text,
                             TextStyle(color = Color.White.copy(alpha = minOf(1f, alpha + 0.3f)), fontWeight = FontWeight.Bold,
-                                fontSize = if (text.length > 3) 10.sp else if (text.length > 2) 12.sp else 20.sp),
+                                // Sized like the button itself: the phone's text size setting must not push labels out of their circles.
+                                fontSize = (if (text.length > 3) 10.dp else if (text.length > 2) 12.dp else 20.dp).toSp()),
                         )
                         drawText(label, topLeft = Offset(cx - label.size.width / 2f, cy - label.size.height / 2f))
                     }

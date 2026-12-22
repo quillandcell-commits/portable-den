@@ -25,8 +25,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Bump versionCode by 1 for every upload to Play; versionName is what players see.
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.1.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Each instrumented test gets a fresh process (libretro cores are process-global).
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
