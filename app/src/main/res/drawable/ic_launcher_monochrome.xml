@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Portable Den mark: a lit-up den (house) shaped like a wide black handheld, with a window for a screen,
+     a round pad, a thumb nub, plain coloured dots for buttons and pixel smoke. Original artwork for
+     Quill and Cell LLC; no console maker's logo, symbols or product design. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.94" android:scaleY="0.94" android:translateY="4.4">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M72.81,19.40H74.99A0.01,0.01 0 0 1 75.00,19.41V21.59A0.01,0.01 0 0 1 74.99,21.60H72.81A0.01,0.01 0 0 1 72.80,21.59V19.41A0.01,0.01 0 0 1 72.81,19.40Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M69.41,23.20H71.99A0.01,0.01 0 0 1 72.00,23.21V25.79A0.01,0.01 0 0 1 71.99,25.80H69.41A0.01,0.01 0 0 1 69.40,25.79V23.21A0.01,0.01 0 0 1 69.41,23.20Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M65.61,27.30H68.49A0.01,0.01 0 0 1 68.50,27.31V30.19A0.01,0.01 0 0 1 68.49,30.20H65.61A0.01,0.01 0 0 1 65.60,30.19V27.31A0.01,0.01 0 0 1 65.61,27.30Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M64,32H69.6V41H64Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M54,27.6L81,42.2Q82.6,43.6 80.2,43.6L27.8,43.6Q25.4,43.6 27,42.2Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M33,45H75C81.5,45 85,53.0 85,61C85,69.0 81.5,77 75,77H33C26.5,77 23,69.0 23,61C23,53.0 26.5,45 33,45ZM39.40,49.40H68.60A1.8,1.8 0 0 1 70.40,51.20V66.60A1.8,1.8 0 0 1 68.60,68.40H39.40A1.8,1.8 0 0 1 37.60,66.60V51.20A1.8,1.8 0 0 1 39.40,49.40ZM25.20,57.60A5.2,5.2 0 1 0 35.60,57.60A5.2,5.2 0 1 0 25.20,57.60ZM28.90,68.20A3,3 0 1 0 34.90,68.20A3,3 0 1 0 28.90,68.20ZM50,77V73.6Q50,70.2 54,70.2Q58,70.2 58,73.6V77ZM75.60,53.90A1.9,1.9 0 1 0 79.40,53.90A1.9,1.9 0 1 0 75.60,53.90ZM79.30,57.60A1.9,1.9 0 1 0 83.10,57.60A1.9,1.9 0 1 0 79.30,57.60ZM75.60,61.30A1.9,1.9 0 1 0 79.40,61.30A1.9,1.9 0 1 0 75.60,61.30ZM71.90,57.60A1.9,1.9 0 1 0 75.70,57.60A1.9,1.9 0 1 0 71.90,57.60Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M40.10,51.60H53.10A0.3,0.3 0 0 1 53.40,51.90V58.00A0.3,0.3 0 0 1 53.10,58.30H40.10A0.3,0.3 0 0 1 39.80,58.00V51.90A0.3,0.3 0 0 1 40.10,51.60Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M40.10,59.50H53.10A0.3,0.3 0 0 1 53.40,59.80V65.90A0.3,0.3 0 0 1 53.10,66.20H40.10A0.3,0.3 0 0 1 39.80,65.90V59.80A0.3,0.3 0 0 1 40.10,59.50Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M54.90,51.60H67.90A0.3,0.3 0 0 1 68.20,51.90V58.00A0.3,0.3 0 0 1 67.90,58.30H54.90A0.3,0.3 0 0 1 54.60,58.00V51.90A0.3,0.3 0 0 1 54.90,51.60Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M54.90,59.50H67.90A0.3,0.3 0 0 1 68.20,59.80V65.90A0.3,0.3 0 0 1 67.90,66.20H54.90A0.3,0.3 0 0 1 54.60,65.90V59.80A0.3,0.3 0 0 1 54.90,59.50Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M30.10,68.20A1.8,1.8 0 1 0 33.70,68.20A1.8,1.8 0 1 0 30.10,68.20Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M29.2,53.6H31.599999999999998V56.4H34.4V58.800000000000004H31.599999999999998V61.6H29.2V58.800000000000004H26.4V56.4H29.2Z" />
+    </group>
+</vector>

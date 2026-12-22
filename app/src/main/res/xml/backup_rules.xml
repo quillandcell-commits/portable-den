@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 6-11 Auto Backup (25 MB quota): library database, game saves and app settings. Save states
+     are too big for the quota; never games (they live in the player's own folders). -->
+<full-backup-content>
+    <include domain="database" path="." />
+    <include domain="file" path="saves/PSP/SAVEDATA/" />
+    <include domain="sharedpref" path="portableden_settings.xml" />
+</full-backup-content>

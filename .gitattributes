@@ -1,0 +1,13 @@
+* text=auto
+*.bat text eol=crlf
+gradlew text eol=lf
+*.png binary
+*.jar binary
+*.iso binary
+*.zso binary
+*.cso binary
+*.pbp binary
+demo-games/** -text
+# The core and its files are kept byte for byte.
+pspcore/ppsspp/** -text
+app/src/main/assets/** -text

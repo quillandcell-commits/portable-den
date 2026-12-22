@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.PortableDen" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/den_background</item>
+    </style>
+    <style name="Theme.PortableDen.Fullscreen" parent="Theme.PortableDen">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

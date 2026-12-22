@@ -1,0 +1,40 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+build/
+/captures
+.externalNativeBuild/
+.cxx/
+
+
+
+# Release signing: never commit keys or passwords (see keystore.properties.example)
+keystore.properties
+*.jks
+*.keystore
+# Signed builds (Android Studio "Generate Signed App Bundle/APK" writes to app/release/)
+app/release/
+app/debug/
+*.apk
+*.aab
+*.apks
+
+
+.cx/
+_work/
+run.log
+run.status
+# Local build helper, not part of the source
+/Start building.bat
+/tools/*.bat
+/tools/*.txt
+
+# Kotlin compiler cache
+.kotlin/
+__pycache__/
+
+# Store listing drafts and private notes
+/store/
+/tools/*.ps1

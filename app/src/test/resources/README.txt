@@ -1,0 +1,1 @@
+cube.iso, cube.cso and reflection.pbp are open-source sample programs from https://github.com/hrydgard/pspautotests (PSPSDK samples, BSD licence). core-options.txt is generated from the core's libretro_core_options.h.

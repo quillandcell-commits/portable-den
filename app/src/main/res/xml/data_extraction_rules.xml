@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- Google Drive backup has a 25 MB per-app quota and stops entirely when it's exceeded.
+         Save states are several MB each, so only the library and game saves go to the
+         cloud; states move only in a device-to-device transfer (and in Portable Den's own backup .zip). -->
+    <cloud-backup>
+        <include domain="database" path="." />
+        <include domain="file" path="saves/PSP/SAVEDATA/" />
+        <include domain="sharedpref" path="portableden_settings.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="database" path="." />
+        <include domain="file" path="saves/PSP/SAVEDATA/" />
+        <include domain="sharedpref" path="portableden_settings.xml" />
+        <include domain="file" path="states/" />
+    </device-transfer>
+</data-extraction-rules>

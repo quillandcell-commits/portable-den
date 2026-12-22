@@ -1,0 +1,517 @@
+package com.quillandcell.portableden.library
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.quillandcell.portableden.PortableDenApp
+import com.quillandcell.portableden.data.Game
+import com.quillandcell.portableden.data.GameSettings
+import com.quillandcell.portableden.data.GameWithSettings
+import com.quillandcell.portableden.data.LibraryFolder
+import com.quillandcell.portableden.data.Cheat
+import com.quillandcell.portableden.art.CoverStore
+import com.quillandcell.portableden.data.LibraryViewMode
+import com.quillandcell.portableden.data.SortOrder
+import com.quillandcell.portableden.disc.Archive
+import com.quillandcell.portableden.disc.ArchiveStore
+import com.quillandcell.portableden.disc.GameFiles
+import com.quillandcell.portableden.emu.CheatCodes
+import com.quillandcell.portableden.emu.CoreSettings
+import com.quillandcell.portableden.emu.GraphicsPreset
+import com.quillandcell.portableden.saves.SaveData
+import com.quillandcell.portableden.data.AppSettings
+import com.quillandcell.portableden.data.ProfileRepository
+import com.quillandcell.portableden.input.TouchLayout
+import com.quillandcell.portableden.emu.TexturePacks
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import com.quillandcell.portableden.saves.BackupArchive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+data class LibraryFilters(val query: String = "", val sort: SortOrder = SortOrder.TITLE, val favoritesOnly: Boolean = false)
+
+/** [covers] = pictures done to total while box art downloads. */
+data class LibraryStatus(val scanning: ScanProgress? = null, val message: String? = null, val covers: Pair<Int, Int>? = null)
+
+/** Settings → Texture packs. [importing] = "name · n files" while a copy runs. */
+data class TextureState(val packs: List<TexturePacks.Pack> = emptyList(), val importing: String? = null)
+
+data class LibraryUiState(
+    val games: List<GameWithSettings> = emptyList(),
+    val recent: List<GameWithSettings> = emptyList(),
+    val folders: List<LibraryFolder> = emptyList(),
+    val totalGames: Int = 0,
+    val filters: LibraryFilters = LibraryFilters(),
+    val status: LibraryStatus = LibraryStatus(),
+    val loaded: Boolean = false,
+)
+
+/** Library screen state: Room is the single source of truth; scans write to it. */
+class LibraryViewModel(app: Application) : AndroidViewModel(app) {
+    private val db = (app as PortableDenApp).database
+    private val resolver = app.contentResolver
+    private val archives = ArchiveStore(app)
+    private val scanner = LibraryScanner(resolver, db, app.filesDir, archives)
+    private val scanLock = Mutex()
+    private val covers = CoverStore(app)
+    private val coverLock = Mutex()
+
+    private val files: File = app.filesDir
+    private val settings = AppSettings(app)
+    private val profiles = ProfileRepository(db)
+
+    /** Settings → Texture packs. */
+    val textures = MutableStateFlow(TextureState())
+
+    private val filters = MutableStateFlow(LibraryFilters(sort = settings.librarySort))
+    private val status = MutableStateFlow(LibraryStatus())
+
+    val state: StateFlow<LibraryUiState> = combine(
+        db.games().observeLibrary(),
+        db.games().observeRecent(12),
+        db.folders().observeAll(),
+        filters,
+        status,
+    ) { all, recent, folders, f, st ->
+        val q = f.query.trim()
+        val filtered = all.asSequence()
+            .filter { !f.favoritesOnly || it.game.isFavorite }
+            .filter {
+                q.isEmpty() || it.game.displayTitle.contains(q, true) || it.game.headerTitle.contains(q, true) ||
+                    it.game.fileName.contains(q, true)
+            }
+            .let { seq ->
+                when (f.sort) {
+                    SortOrder.TITLE -> seq.sortedBy { it.game.displayTitle.lowercase() }
+                    SortOrder.RECENT -> seq.sortedByDescending { it.game.lastPlayedAt ?: 0L }
+                    SortOrder.MOST -> seq.sortedByDescending { it.game.playTimeSeconds }
+                    SortOrder.ADDED -> seq.sortedByDescending { it.game.addedAt }
+                }
+            }.toList()
+        LibraryUiState(filtered, recent, folders, all.size, f, st, loaded = true)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) { settings.dropUrisWithoutPermission(resolver) }
+        // Pick up new/removed files every time the library opens (unchanged files are skipped).
+        rescanAll(quiet = true)
+    }
+
+    fun setQuery(q: String) = filters.update { it.copy(query = q) }
+    fun setSort(s: SortOrder) { settings.librarySort = s; filters.update { it.copy(sort = s) } }
+    fun toggleFavoritesOnly() = filters.update { it.copy(favoritesOnly = !it.favoritesOnly) }
+    fun consumeMessage() = status.update { it.copy(message = null) }
+    fun showMessage(msg: String) = status.update { it.copy(message = msg) }
+
+    fun addFolder(treeUri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val name = treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')?.ifBlank { null } ?: "Games"
+        val id = db.folders().insert(LibraryFolder(treeUri = treeUri.toString(), displayName = name, addedAt = System.currentTimeMillis()))
+        val folder = if (id > 0) LibraryFolder(id, treeUri.toString(), name, System.currentTimeMillis())
+        else db.folders().observeAllOnce().firstOrNull { it.treeUri == treeUri.toString() }
+        settings.coversPaused = false
+        folder?.let { scanFolders(listOf(it), quiet = false) }
+    }
+
+    fun rescanAll(quiet: Boolean = false) = viewModelScope.launch(Dispatchers.IO) {
+        scanFolders(db.folders().observeAllOnce(), quiet)
+    }
+
+    private suspend fun scanFolders(folders: List<LibraryFolder>, quiet: Boolean) = scanLock.withLock {
+        var added = 0; var missing = 0; var failed = 0
+        for (folder in folders) {
+            val result = runCatching {
+                scanner.scan(folder) { p -> status.update { it.copy(scanning = p) } }
+            }.getOrNull()
+            if (result == null) failed++ else { added += result.added; missing += result.missing }
+        }
+        val msg = when {
+            failed > 0 -> "Couldn't read $failed folder(s). Remove and add them again to re-grant access."
+            quiet && added == 0 && missing == 0 -> null
+            else -> buildString {
+                append(if (added == 0) "No new games" else "Added $added game${if (added == 1) "" else "s"}")
+                if (missing > 0) append(" · $missing no longer found")
+            }
+        }
+        status.update { it.copy(scanning = null, message = msg ?: it.message) }
+        matchCovers()
+        downloadCovers()
+    }
+
+    // ------------------------------------------------------------------ covers
+    /** Player's cover folder: matched to games by file name (custom covers still win). */
+    fun setCoverFolder(treeUri: Uri?) = viewModelScope.launch(Dispatchers.IO) {
+        settings.coverFolderUri?.let { old ->
+            runCatching { resolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        if (treeUri != null) runCatching { resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        settings.coverFolderUri = treeUri?.toString()
+        val n = matchCovers()
+        status.update { it.copy(message = if (treeUri == null) "Cover folder removed" else "Found covers for $n game${if (n == 1) "" else "s"}") }
+    }
+
+    /** null = the one-time question hasn't been answered yet. */
+    private val _coverDownload = MutableStateFlow(settings.coverDownload)
+    val coverDownload: StateFlow<Boolean?> = _coverDownload
+
+    fun setCoverDownload(on: Boolean) {
+        settings.coverDownload = on
+        _coverDownload.value = on
+        if (on) { settings.coversPaused = false; viewModelScope.launch(Dispatchers.IO) { downloadCovers() } }
+    }
+
+    /**
+     * Finds each game's pictures. Grid and list: the icon inside the game, else a picture named like it (in the
+     * cover folder or next to the games, also works with ES-DE's downloaded_media/psp/covers), else box art.
+     * Box art view: the named picture, else box art. A cover the player set always wins.
+     * @return games with a picture of the player's own.
+     */
+    private suspend fun matchCovers(): Int {
+        val trees = listOfNotNull(settings.coverFolderUri) + db.folders().observeAllOnce().map { it.treeUri }
+        val images = trees.flatMap { t ->
+            runCatching { SafTree.files(resolver, Uri.parse(t)).filter { CoverMatcher.isImage(it.name) }.toList() }.getOrDefault(emptyList())
+        }.map { it.name to it.uri.toString() }
+        val games = db.games().observeLibraryOnce()
+        val own = CoverMatcher.match(games.map { CoverMatcher.GameKey(it.id, it.fileName, it.displayTitle) }, images)
+        for (g in games) {
+            val icon = GameFiles.iconFile(files, g.saveKey).takeIf { it.isFile }?.let { Uri.fromFile(it).toString() }
+            val box = own[g.id] ?: covers.match(g)?.let { covers.cached(it) }?.toString()
+            val auto = icon ?: box
+            if (g.autoArtUri != auto || g.boxArtUri != box) db.games().setFoundArt(g.id, auto, box)
+        }
+        return own.size
+    }
+
+    /** Fetches missing box art, a few at a time, if the player said yes and the connection suits. */
+    private suspend fun downloadCovers(asked: Boolean = false) {
+        if (settings.coverDownload != true || settings.coversPaused) return
+        if (coverLock.isLocked) return
+        coverLock.withLock {
+            val todo = db.games().observeLibraryOnce().filter { !it.missing && it.boxArtUri == null }
+                .mapNotNull { g -> covers.match(g)?.let { g to it } }.groupBy({ it.second }, { it.first }).toList()
+            if (todo.isEmpty()) { if (asked) say("Covers are up to date"); return }
+            if (settings.coverWifiOnly && !covers.onUnmeteredNetwork()) { if (asked) say("Covers will download on Wi-Fi. You can change this in Settings."); return }
+            val done = AtomicInteger(); val got = AtomicInteger(); val offline = AtomicInteger()
+            status.update { it.copy(covers = 0 to todo.size) }
+            val next = AtomicInteger()
+            coroutineScope {
+                repeat(3) {
+                    launch(Dispatchers.IO) {
+                        while (offline.get() < 3) { // no connection: stop, and try again next time
+                            ensureActive()
+                            val (name, games) = todo.getOrNull(next.getAndIncrement()) ?: break
+                            if (settings.coverDownload != true || settings.coversPaused) break
+                            runCatching { covers.download(name).toString() }
+                                .onSuccess { uri ->
+                                    got.incrementAndGet()
+                                    games.forEach { g -> db.games().get(g.id)?.let { db.games().setFoundArt(it.id, it.autoArtUri ?: uri, uri) } }
+                                }
+                                .onFailure { if (it.message?.startsWith("HTTP 4") != true) offline.incrementAndGet() }
+                            status.update { it.copy(covers = done.incrementAndGet() to todo.size) }
+                        }
+                    }
+                }
+            }
+            status.update { it.copy(covers = null) }
+            when {
+                got.get() > 0 -> say("Added box art for ${got.get()} game${if (got.get() == 1) "" else "s"}" + if (settings.libraryView != LibraryViewMode.TALL) ". See it with View → Box art." else "")
+                asked -> say("Couldn't reach the cover server. Check your connection and try again.")
+            }
+        }
+    }
+
+    private fun say(text: String) = status.update { it.copy(message = text) }
+
+    /** "Refresh covers": look again for the player's own pictures and fetch what's missing. */
+    fun refreshCovers() = viewModelScope.launch(Dispatchers.IO) {
+        settings.coversPaused = false
+        matchCovers()
+        if (settings.coverDownload == true) downloadCovers(asked = true) else say("Covers refreshed. Turn on Download cover art in Settings to fetch box art.")
+    }
+
+    fun coverCacheBytes(): Long = covers.cacheBytes()
+
+    fun clearCoverCache() = viewModelScope.launch(Dispatchers.IO) {
+        settings.coversPaused = true
+        coverLock.withLock { covers.clearCache(); matchCovers() }
+        say("Cover cache cleared. Refresh covers downloads them again.")
+    }
+
+    /** "Find cover…": names in the box art list, and using one of them for this game. */
+    suspend fun searchCovers(query: String): List<String> = withContext(Dispatchers.IO) { covers.index.search(query) }
+
+    fun useBoxArt(game: Game, name: String) = viewModelScope.launch(Dispatchers.IO) {
+        say(runCatching { covers.download(name) }.fold(
+            { uri -> covers.keep(game, uri)?.let { covers.forget(game); db.games().setCustomArt(game.id, it.toString()); "New cover for ${game.displayTitle}" } ?: "Portable Den couldn't read that picture" },
+            { "Couldn't download that picture. Check your connection and try again." }))
+    }
+
+    // ------------------------------------------------------------------ automatic backup
+    /** The file the automatic backup goes to (e.g. in a Google Drive folder), or null = off. */
+    fun setAutoBackupFile(uri: Uri?) = viewModelScope.launch(Dispatchers.IO) {
+        settings.autoBackupUri?.let { old ->
+            runCatching {
+                resolver.releasePersistableUriPermission(Uri.parse(old),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+        }
+        if (uri != null) {
+            runCatching {
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+        }
+        settings.autoBackupUri = uri?.toString()
+        settings.lastAutoBackupAt = 0L
+        if (uri != null) autoBackupIfDue(force = true) else status.update { it.copy(message = "Automatic backup is off") }
+    }
+
+    /** Called when the library comes back after a game: writes the backup if saves changed. */
+    fun autoBackupIfDue(force: Boolean = false) = viewModelScope.launch(Dispatchers.IO) {
+        val target = settings.autoBackupUri ?: return@launch
+        val newest = listOf("saves/PSP/SAVEDATA", "states").flatMap { File(files, it).walkTopDown().filter { f -> f.isFile }.toList() }
+            .maxOfOrNull { it.lastModified() } ?: 0L
+        if (!force && newest <= settings.lastAutoBackupAt) return@launch
+        val ok = runCatching {
+            val titles = db.games().observeLibraryOnce().associate { it.saveKey to it.displayTitle }
+            val config = backupConfig()
+            resolver.openOutputStream(Uri.parse(target), "wt")?.use { BackupArchive.write(files, it, titles, config) }
+                ?: error("can't open")
+        }.isSuccess
+        if (ok) settings.lastAutoBackupAt = System.currentTimeMillis()
+        else status.update { it.copy(message = "Automatic backup failed: choose the backup file again in Settings.") }
+        if (ok && force) status.update { it.copy(message = "Automatic backup is on") }
+    }
+
+    // ------------------------------------------------------------------ texture packs
+    fun refreshTextures() = viewModelScope.launch(Dispatchers.IO) {
+        textures.update { it.copy(packs = TexturePacks.list(files)) }
+    }
+
+    /** Copies a pack folder into Portable Den. [discId]: the game to use it for when the pack doesn't say. */
+    fun importTextureFolder(treeUri: Uri, discId: String? = null) = viewModelScope.launch(Dispatchers.IO) {
+        val root = TexturePacks.root(files).apply { mkdirs() }
+        val packName = SafTree.displayName(resolver, treeUri)
+        var count = 0
+        val ok = runCatching {
+            SafTree.files(resolver, treeUri, maxDepth = 8).forEach { e ->
+                val inPack = if (discId == null) "$packName/${e.relativePath}" else e.relativePath
+                val target = TexturePacks.placeIn(inPack, discId)?.let { TexturePacks.targetFor(root, it) } ?: return@forEach
+                target.parentFile?.mkdirs()
+                resolver.openInputStream(e.uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }
+                if (++count % 25 == 0) textures.update { it.copy(importing = "$packName · $count files") }
+            }
+        }.isSuccess && count > 0
+        finishImport(packName, count, ok)
+    }
+
+    /** A pack as one .zip or .7z (folders inside are kept). */
+    fun importTextureFile(uri: Uri, discId: String? = null) = viewModelScope.launch(Dispatchers.IO) {
+        val root = TexturePacks.root(files).apply { mkdirs() }
+        val name = GameFiles.displayName(resolver, uri) ?: "pack.zip"
+        var count = 0
+        val ok = runCatching {
+            archives.read(uri, name) { a ->
+                a.forEach({ Archive.isSafe(it.name) }) { e, input ->
+                    val target = TexturePacks.placeIn(e.name, discId)?.let { TexturePacks.targetFor(root, it) } ?: return@forEach
+                    target.parentFile?.mkdirs()
+                    target.outputStream().use { input.copyTo(it) }
+                    if (++count % 25 == 0) textures.update { it.copy(importing = "$name · $count files") }
+                }
+            }
+        }.isSuccess && count > 0
+        finishImport(name, count, ok)
+    }
+
+    private fun finishImport(name: String, count: Int, ok: Boolean) {
+        textures.update { TextureState(packs = TexturePacks.list(files), importing = null) }
+        status.update {
+            it.copy(message = if (ok) "Imported $name ($count file${if (count == 1) "" else "s"}). Restart a game to use it."
+            else "Couldn't import $name. A pack needs its game's disc ID in a folder name; otherwise import it from that game's details.")
+        }
+    }
+
+    fun deleteTexturePack(name: String) = viewModelScope.launch(Dispatchers.IO) {
+        TexturePacks.delete(files, name)
+        textures.update { it.copy(packs = TexturePacks.list(files)) }
+    }
+
+    // ------------------------------------------------------------------ game saves (console format)
+    private fun plural(n: Int, one: String) = "$n $one${if (n == 1) "" else "s"}"
+
+    /** Saves from a memory stick or another emulator: a .zip or .7z, or the SAVEDATA folder itself. */
+    fun importSaves(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        val saves = mutableSetOf<String>()
+        runCatching {
+            archives.read(uri, GameFiles.displayName(resolver, uri) ?: "saves.zip") { a ->
+                a.forEach({ Archive.isSafe(it.name) && SaveData.relativePath(it.name) != null }) { e, input ->
+                    val rel = SaveData.relativePath(e.name)!!
+                    SaveData.write(files, rel, input)
+                    saves += rel.substringBefore('/')
+                }
+            }
+        }
+        val n = saves.size
+        status.update { it.copy(message = if (n > 0) "Imported ${plural(n, "save")}" else "No game saves found in that file") }
+    }
+
+    fun importSavesFolder(tree: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        val folders = mutableSetOf<String>()
+        val name = SafTree.displayName(resolver, tree)
+        runCatching {
+            SafTree.files(resolver, tree, maxDepth = 4).forEach { e ->
+                val rel = SaveData.relativePath("$name/${e.relativePath}") ?: return@forEach
+                resolver.openInputStream(e.uri)?.use { SaveData.write(files, rel, it) }
+                folders += rel.substringBefore('/')
+            }
+        }
+        status.update { it.copy(message = if (folders.isNotEmpty()) "Imported ${plural(folders.size, "save")}" else "No game saves found in that folder") }
+    }
+
+    fun exportSaves(target: Uri, game: Game? = null) = viewModelScope.launch(Dispatchers.IO) {
+        val n = runCatching {
+            resolver.openOutputStream(target, "wt")?.use { SaveData.exportZip(it, files, game?.gameCode?.ifBlank { null }) } ?: -1
+        }.getOrDefault(-1)
+        status.update { it.copy(message = when { n < 0 -> "Couldn't write that file"; n == 0 -> "This game has no saves yet"; else -> "Exported ${plural(n, "save")}" }) }
+    }
+
+    // ------------------------------------------------------------------ cheats
+    /** Adds a game's cheats from a cheat file, all switched off. */
+    fun importCheats(game: Game, uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        val found = runCatching {
+            resolver.openInputStream(uri)?.bufferedReader()?.useLines { CheatCodes.fromFile(it, game.gameCode) }
+        }.getOrNull().orEmpty()
+        val have = db.cheats().forGame(game.id).map { it.code }.toSet()
+        val new = found.filter { it.code !in have }
+        new.forEach { db.cheats().upsert(Cheat(gameId = game.id, name = it.name, code = it.code, enabled = false)) }
+        status.update { it.copy(message = when {
+            found.isEmpty() -> "That file has no cheats for ${game.displayTitle}"
+            new.isEmpty() -> "You already have all the cheats in that file"
+            else -> "Added ${plural(new.size, "cheat")}. Turn them on in the game's pause menu."
+        }) }
+    }
+
+    /** Homebrew installed from a .zip: deletes its files. Its saves and states stay. */
+    fun uninstall(game: Game) = viewModelScope.launch(Dispatchers.IO) {
+        val f = Uri.parse(game.documentUri).takeIf { it.scheme == "file" }?.path?.let { File(it) } ?: return@launch
+        val base = GameFiles.installedDir(files).canonicalPath + File.separator
+        var dir = f.canonicalFile
+        if (!dir.path.startsWith(base)) return@launch
+        while (dir.parentFile != null && dir.parentFile!!.canonicalPath + File.separator != base) dir = dir.parentFile!!
+        dir.deleteRecursively()
+        db.games().delete(game.id)
+        status.update { it.copy(message = "${game.displayTitle} removed") }
+    }
+
+    /** Settings → Storage: space used by games unpacked from .zip and .7z files. */
+    val unpackedBytes = MutableStateFlow(0L)
+    fun refreshUnpacked() = viewModelScope.launch(Dispatchers.IO) { unpackedBytes.value = archives.usedBytes() }
+    fun clearUnpacked() = viewModelScope.launch(Dispatchers.IO) { archives.clear(); unpackedBytes.value = archives.usedBytes() }
+
+    fun removeFolder(folder: LibraryFolder) = viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            resolver.releasePersistableUriPermission(Uri.parse(folder.treeUri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        db.folders().delete(folder) // cascades to its games, settings and save-state rows
+    }
+
+    /** "Open a single file": record it (no folder) and hand back its id for launching. */
+    fun openSingleFile(uri: Uri, onReady: (Long) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        when (val r = GameImporter(getApplication(), db).import(uri, preferLibraryCopy = false)) {
+            is GameImporter.Result.Ok -> withContext(Dispatchers.Main) { onReady(r.gameId) }
+            is GameImporter.Result.NotAGame ->
+                status.update { it.copy(message = "${r.name} isn't a game Portable Den can play (.iso, .cso, .zso, .chd, .pbp, .elf or .prx, also inside a .zip or .7z)") }
+            is GameImporter.Result.Unreadable ->
+                status.update { it.copy(message = "Portable Den isn't allowed to read ${r.name}. Pick it again.") }
+        }
+    }
+
+    fun toggleFavorite(game: Game) = viewModelScope.launch(Dispatchers.IO) {
+        db.games().setFavorite(game.id, !game.isFavorite)
+    }
+
+    fun rename(game: Game, title: String) = viewModelScope.launch(Dispatchers.IO) {
+        title.trim().takeIf { it.isNotEmpty() }?.let { db.games().rename(game.id, it) }
+    }
+
+    /** Settings and on-screen layouts that travel in a backup (see BackupArchive.CONFIG_FILES). */
+    private suspend fun backupConfig(): Map<String, String> = mapOf(
+        "settings.txt" to BackupArchive.encodeSettings(settings.exportPortable()),
+        "touch-landscape.txt" to profiles.touchLayout(portrait = false).encode(),
+        "touch-portrait.txt" to profiles.touchLayout(portrait = true).encode(),
+    )
+
+    /** @return true if the backup carried any config (backups made before v1.1 don't). */
+    private suspend fun applyBackupConfig(config: Map<String, String>): Boolean {
+        config["settings.txt"]?.let { settings.importPortable(BackupArchive.decodeSettings(it)) }
+        config["touch-landscape.txt"]?.let { profiles.saveTouchLayout(TouchLayout.decode(it), portrait = false) }
+        config["touch-portrait.txt"]?.let {
+            profiles.saveTouchLayout(TouchLayout.decode(it, TouchLayout.PORTRAIT_DEFAULT), portrait = true)
+        }
+        return config.isNotEmpty()
+    }
+
+    fun setCover(game: Game, uri: Uri?) = viewModelScope.launch(Dispatchers.IO) {
+        val kept = uri?.let { covers.keep(game, it) }
+        if (uri != null && kept == null) { say("Portable Den couldn't read that picture"); return@launch }
+        covers.forget(game)
+        db.games().setCustomArt(game.id, kept?.toString())
+    }
+
+    private val _view = MutableStateFlow(settings.libraryView)
+    val view: StateFlow<LibraryViewMode> = _view
+    fun setView(v: LibraryViewMode) { settings.libraryView = v; _view.value = v }
+
+    /** Writes all game saves + save states into one .zip the player chose (SAF). */
+    fun exportBackup(target: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        val msg = runCatching {
+            val titles = db.games().observeLibraryOnce().associate { it.saveKey to it.displayTitle }
+            val config = backupConfig()
+            val out = resolver.openOutputStream(target, "wt") ?: error("Can't write there")
+            val summary = out.use { BackupArchive.write(getApplication<Application>().filesDir, it, titles, config) }
+            "Backed up ${summary.files} file${if (summary.files == 1) "" else "s"} " +
+                "(%.1f MB) plus your settings and button layouts".format(summary.bytes / 1_048_576.0)
+        }.getOrElse { "Backup failed: ${it.message}" }
+        status.update { it.copy(message = msg) }
+    }
+
+    /** Restores a backup made by [exportBackup]. Same-named saves are replaced. */
+    fun importBackup(source: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        val msg = runCatching {
+            val input = resolver.openInputStream(source) ?: error("Can't open that file")
+            val summary = input.use { BackupArchive.restore(it, getApplication<Application>().filesDir) }
+            val withConfig = applyBackupConfig(summary.config)
+            "Restored ${summary.files} save file${if (summary.files == 1) "" else "s"}" +
+                if (withConfig) " plus settings and button layouts" else ""
+        }.getOrElse { "Restore failed: ${it.message}" }
+        status.update { it.copy(message = msg) }
+    }
+
+    fun setPreset(gameId: Long, preset: GraphicsPreset?) = updateSettings(gameId) { it.copy(graphicsPreset = preset) }
+    fun setUpscale(gameId: Long, factor: Int?) = updateSettings(gameId) { it.copy(upscaleFactor = factor) }
+    fun setCoreOption(gameId: Long, key: String, value: String?) = updateSettings(gameId) {
+        val now = CoreSettings.decode(it.coreOptions)
+        it.copy(coreOptions = CoreSettings.encode(if (value == null) now - key else now + (key to value)).ifEmpty { null })
+    }
+
+    private fun updateSettings(gameId: Long, change: (GameSettings) -> GameSettings) =
+        viewModelScope.launch(Dispatchers.IO) {
+            val dao = db.gameSettings()
+            dao.upsert(change(dao.get(gameId) ?: GameSettings(gameId)))
+        }
+}

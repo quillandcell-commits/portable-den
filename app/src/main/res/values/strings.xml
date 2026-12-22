@@ -1,0 +1,4 @@
+<resources>
+    <!-- No console or company names in the app or store name (trademarks). -->
+    <string name="app_name">Portable Den</string>
+</resources>
