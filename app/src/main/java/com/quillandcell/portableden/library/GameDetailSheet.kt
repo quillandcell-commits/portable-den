@@ -6,11 +6,21 @@ import com.quillandcell.portableden.ui.launchSafely
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import com.quillandcell.portableden.ui.GameSettingsPanel
+import com.quillandcell.portableden.ui.Den
+import com.quillandcell.portableden.data.allGames
+import com.quillandcell.portableden.data.GamePrefs
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,7 +66,7 @@ import com.quillandcell.portableden.emu.GraphicsPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> Unit, onDismiss: () -> Unit) {
     val game = item.game
@@ -77,6 +87,8 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
         uri?.let { vm.exportSaves(it, game) }
     }
     var renaming by remember { mutableStateOf(false) }
+    var gameSettingsOpen by remember { mutableStateOf(false) }
+    val allGamesOpacity by produceState(55) { value = vm.allGamesOpacity() }
     var findingCover by remember { mutableStateOf(false) }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let { vm.setCover(game, it) }
@@ -85,7 +97,19 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         // Light status icons on our dark sheet, even when the phone is in light mode.
         properties = ModalBottomSheetProperties(isAppearanceLightStatusBars = false, isAppearanceLightNavigationBars = false)) {
-        Column(
+        if (gameSettingsOpen) {
+            GameSettingsPanel(
+                gameTitle = game.displayTitle,
+                prefs = GamePrefs(app.allGames(), settings),
+                allGamesOpacity = allGamesOpacity,
+                onSet = { k, v -> vm.setGameSetting(game.id, k, v) },
+                onClearAll = { vm.clearGameSettings(game.id) },
+                closeLabel = "Back",
+                onClose = { gameSettingsOpen = false },
+                modifier = Modifier.padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 16.dp),
+            )
+            androidx.activity.compose.BackHandler { gameSettingsOpen = false }
+        } else Column(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -107,8 +131,12 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = onPlay, modifier = Modifier.weight(1f)) {
+            // FlowRow: at the largest text sizes Rename and Favourite wrap under Play instead of squeezing it.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Button(onClick = onPlay, modifier = Modifier.widthIn(min = 150.dp)) {
                     Icon(painterResource(R.drawable.ic_play), contentDescription = null)
                     Text("  Play")
                 }
@@ -119,7 +147,19 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
                 }
             }
 
-            Section("Cover", null) {
+            Section("Settings and cover", null) {
+                val own = GamePrefs(app.allGames(), settings).ownCount()
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Den.SURFACE)
+                        .clickable { gameSettingsOpen = true }.padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text("⚙  Game settings…", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (own > 0) "$own setting${if (own == 1) "" else "s"} just for this game"
+                        else "Orientation, picture, speed and controls just for this game",
+                        style = MaterialTheme.typography.bodySmall, color = if (own > 0) Den.ACCENT else Den.TEXT_DIM,
+                    )
+                }
                 Chips {
                     TextButton(onClick = { coverPicker.launchSafely(arrayOf("image/*"), context) }) { Text("Set cover…") }
                     TextButton(onClick = {
@@ -130,32 +170,7 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
                 }
             }
 
-            Section("Graphics", "Applies to this game only. “Default” follows Settings.") {
-                Chips {
-                    FilterChip(
-                        selected = settings?.graphicsPreset == null,
-                        onClick = { vm.setPreset(game.id, null) },
-                        label = { Text("Default (${appDefault.label})") },
-                    )
-                    GraphicsPreset.entries.forEach { p ->
-                        FilterChip(selected = settings?.graphicsPreset == p, onClick = { vm.setPreset(game.id, p) }, label = { Text(p.label) })
-                    }
-                }
-                Text("Resolution", style = MaterialTheme.typography.bodyMedium)
-                Chips {
-                    val upscale = settings?.upscaleFactor
-                    FilterChip(selected = upscale == null, onClick = { vm.setUpscale(game.id, null) }, label = { Text("Default") })
-                    CoreSettings.UPSCALE_CHOICES.forEach { f ->
-                        FilterChip(selected = upscale == f, onClick = { vm.setUpscale(game.id, f) }, label = { Text(if (f == 1) "1× original" else "$f×") })
-                    }
-                }
-                if ((settings?.upscaleFactor ?: 0) >= 4) {
-                    Text("4× and up needs a recent high-end phone. Go lower if the game slows down.",
-                        style = MaterialTheme.typography.bodySmall)
-                }
-            }
-
-            Section("Advanced", "Changes here apply to this game only.") {
+            Section("Advanced", "Emulator settings for this game only. Graphics, resolution and the screen are in Game settings.") {
                 val preset = settings?.graphicsPreset ?: appDefault
                 CoreSettingsList(CoreSettings.decode(settings?.coreOptions), preset.coreOptions() + app.coreDefaults) { k, v -> vm.setCoreOption(game.id, k, v) }
             }

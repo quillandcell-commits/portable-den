@@ -15,6 +15,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -61,6 +63,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.quillandcell.portableden.ui.Den
 import com.quillandcell.portableden.data.Cheat
+import com.quillandcell.portableden.data.GamePrefs
+import com.quillandcell.portableden.ui.GameSettingsPanel
 import com.quillandcell.portableden.data.ScaleMode
 import com.quillandcell.portableden.data.ScreenFilter
 import com.quillandcell.portableden.data.ScreenOrientation
@@ -112,6 +116,10 @@ data class PauseMenuModel(
     val undoAvailable: Boolean = false,
     val gameVolume: Int = 100,
     val recoveryMinutes: Int = 5,
+    /** This game's own settings ("Game settings"), and whether that panel is open. */
+    val gamePrefs: GamePrefs? = null,
+    val gameSettingsOpen: Boolean = false,
+    val allGamesOpacity: Int = 55,
 )
 
 interface PauseMenuActions {
@@ -127,7 +135,8 @@ interface PauseMenuActions {
     fun setPreset(p: GraphicsPreset)
     fun setUpscale(factor: Int?)
     fun setCoreOption(key: String, value: String?)
-    fun setScaleMode(m: ScaleMode)
+    /** [forGame]: the player chose "This game only" (or the game already has its own value). */
+    fun setScaleMode(m: ScaleMode, forGame: Boolean)
     fun setLeftThumb(t: LeftThumb)
     fun setRewindSeconds(seconds: Int)
     fun setTilt(on: Boolean)
@@ -142,7 +151,7 @@ interface PauseMenuActions {
     fun resetBindings()
     fun setRemapForGame(forGame: Boolean)
     fun clearGameLayout()
-    fun setOrientation(o: ScreenOrientation)
+    fun setOrientation(o: ScreenOrientation, forGame: Boolean)
     fun setScreenFilter(f: ScreenFilter)
     fun openCheats()
     fun closeCheats()
@@ -156,6 +165,10 @@ interface PauseMenuActions {
     fun setPadProfile(p: GamepadProfile)
     fun setGameVolume(percent: Int)
     fun setRecoveryMinutes(minutes: Int)
+    fun openGameSettings()
+    fun closeGameSettings()
+    fun setGameSetting(key: String, value: String?)
+    fun clearGameSettings()
 }
 
 /** Works with touch and with a controller (D-pad to move, A to select, B to resume). */
@@ -163,6 +176,11 @@ interface PauseMenuActions {
 fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
     val resumeFocus = remember { FocusRequester() }
     var slotDialog by remember { mutableStateOf<Int?>(null) }
+    /** Waiting for "This game only" or "All games" (asked when the game has no own value yet). */
+    var scopeAsk by remember { mutableStateOf<ScopeAsk?>(null) }
+    fun scoped(key: String, label: String, apply: (Boolean) -> Unit) {
+        if (model.gamePrefs?.hasOwn(key) == true) apply(true) else scopeAsk = ScopeAsk(label, apply)
+    }
     // Back from the remap screen too: put controller focus on Resume again.
     LaunchedEffect(model.remapping) { if (!model.remapping) runCatching { resumeFocus.requestFocus() } }
     Box(
@@ -181,6 +199,17 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 RemapPanel(model.padName, model.remapProfile ?: pad, model.capturing, model.remapForGame, model.hasGameLayout, actions)
             } else if (model.cheatsOpen) {
                 CheatPanel(model.cheats, model.cheatsSupported, actions)
+            } else if (model.gameSettingsOpen && model.gamePrefs != null) {
+                GameSettingsPanel(
+                    gameTitle = model.title,
+                    prefs = model.gamePrefs,
+                    allGamesOpacity = model.allGamesOpacity,
+                    onSet = actions::setGameSetting,
+                    onClearAll = actions::clearGameSettings,
+                    closeLabel = "Done",
+                    onClose = actions::closeGameSettings,
+                    modifier = Modifier.padding(20.dp),
+                )
             } else Column(
                 Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -245,6 +274,14 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                     style = MaterialTheme.typography.bodySmall)
 
                 HorizontalDivider()
+                Text("Screen and controls", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(onClick = actions::openGameSettings) { Text("Game settings…") }
+                val own = model.gamePrefs?.ownCount() ?: 0
+                Text(
+                    if (own > 0) "$own setting${if (own == 1) "" else "s"} just for this game"
+                    else "Orientation, picture, speed and controls just for this game",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Text("Graphics", style = MaterialTheme.typography.titleMedium)
                 ChipRow {
                     GraphicsPreset.entries.forEach { p ->
@@ -262,7 +299,9 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 Text("Picture size", style = MaterialTheme.typography.bodyMedium)
                 ChipRow {
                     ScaleMode.entries.forEach { m ->
-                        FilterChip(selected = model.scaleMode == m, onClick = { actions.setScaleMode(m) }, label = { Text(m.label) })
+                        FilterChip(selected = model.scaleMode == m, onClick = {
+                            scoped(GamePrefs.SCALE, "Picture size: ${m.label}") { forGame -> actions.setScaleMode(m, forGame) }
+                        }, label = { Text(m.label) })
                     }
                 }
                 Text("Screen filter", style = MaterialTheme.typography.bodyMedium)
@@ -276,7 +315,9 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 Text("Orientation", style = MaterialTheme.typography.bodyMedium)
                 ChipRow {
                     ScreenOrientation.entries.forEach { o ->
-                        FilterChip(selected = model.orientation == o, onClick = { actions.setOrientation(o) }, label = { Text(o.label) })
+                        FilterChip(selected = model.orientation == o, onClick = {
+                            scoped(GamePrefs.ORIENTATION, "Orientation: ${o.label}") { forGame -> actions.setOrientation(o, forGame) }
+                        }, label = { Text(o.label) })
                     }
                 }
                 Text("Advanced, for this game", style = MaterialTheme.typography.titleMedium)
@@ -360,6 +401,25 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
         }
     }
 
+    scopeAsk?.let { ask ->
+        // Buttons stacked under the question and the text scrolls, so nothing is cut off or
+        // overlaps sideways at the largest text size.
+        AlertDialog(
+            onDismissRequest = { scopeAsk = null },
+            title = { Text(ask.label) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Use this for ${model.title} only, or for all games?")
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = { scopeAsk = null; ask.apply(true) }, modifier = Modifier.fillMaxWidth()) { Text("This game only") }
+                    TextButton(onClick = { scopeAsk = null; ask.apply(false) }, modifier = Modifier.fillMaxWidth()) { Text("All games") }
+                    TextButton(onClick = { scopeAsk = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
     slotDialog?.let { slot ->
         val info = model.slots.firstOrNull { it.slot == slot }
         AlertDialog(
@@ -392,6 +452,8 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
         )
     }
 }
+
+private class ScopeAsk(val label: String, val apply: (forGame: Boolean) -> Unit)
 
 @Composable
 private fun SlotTile(slot: Int, info: SaveSlots.Info?, onClick: () -> Unit) {

@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.quillandcell.portableden.PortableDenApp
 import com.quillandcell.portableden.data.Game
+import com.quillandcell.portableden.data.GamePrefs
 import com.quillandcell.portableden.data.GameSettings
 import com.quillandcell.portableden.data.GameWithSettings
 import com.quillandcell.portableden.data.LibraryFolder
@@ -30,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import com.quillandcell.portableden.saves.BackupArchive
 import com.quillandcell.portableden.saves.GameExtras
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -510,6 +512,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrElse { "Restore failed: ${it.message}" }
         status.update { it.copy(message = msg) }
     }
+
+    /** "Game settings…": this game's own value for [key], or back to all games with null. */
+    fun setGameSetting(gameId: Long, key: String, value: String?) = updateSettings(gameId) { GamePrefs.with(it, key, value) }
+    fun clearGameSettings(gameId: Long) = updateSettings(gameId) { GamePrefs.cleared(it) }
+    /** The on-screen buttons' opacity for all games, in percent (from the sideways layout). */
+    suspend fun allGamesOpacity(): Int = withContext(Dispatchers.IO) { (profiles.touchLayout(portrait = false).opacity * 100).roundToInt() }
 
     fun setPreset(gameId: Long, preset: GraphicsPreset?) = updateSettings(gameId) { it.copy(graphicsPreset = preset) }
     fun setUpscale(gameId: Long, factor: Int?) = updateSettings(gameId) { it.copy(upscaleFactor = factor) }

@@ -36,6 +36,7 @@ class GameExtras(private val db: AppDatabase, private val filesDir: File) {
                 s?.upscaleFactor?.let { put("resolution", it) }
                 s?.coreOptions?.let { put("options", it) }
                 s?.buttonMap?.let { put("buttons", it) }
+                s?.overrides?.let { put("game_settings", it) }
                 if (cheats.isNotEmpty()) put("cheats", JSONArray(cheats.map { c ->
                     JSONObject().put("name", c.name).put("code", c.code).put("on", c.enabled)
                 }))
@@ -87,7 +88,7 @@ class GameExtras(private val db: AppDatabase, private val filesDir: File) {
         db.gameSettings().upsert(s.copy(
             graphicsPreset = text("graphics")?.let { n -> GraphicsPreset.entries.firstOrNull { it.name == n } },
             upscaleFactor = j.optInt("resolution").takeIf { it in 1..6 },
-            coreOptions = text("options"), buttonMap = text("buttons"),
+            coreOptions = text("options"), buttonMap = text("buttons"), overrides = text("game_settings"),
         ))
         val have = db.cheats().forGame(id).map { it.code }.toSet()
         val cheats = j.optJSONArray("cheats") ?: return

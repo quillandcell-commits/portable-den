@@ -45,7 +45,10 @@ enum class SortOrder(val label: String) {
  * fine (the :emu process reads them fresh each launch).
  */
 class AppSettings(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("portableden_settings", Context.MODE_PRIVATE)
+    // The library and the game (":emu") are separate processes: re-read the file when it changed in the
+    // other one, so neither works from (and later writes back) an old copy.
+    @Suppress("DEPRECATION")
+    private val prefs = context.applicationContext.getSharedPreferences("portableden_settings", Context.MODE_MULTI_PROCESS)
 
     var defaultPreset: GraphicsPreset
         get() = enumOr(prefs.getString(KEY_PRESET, null), GraphicsPreset.HD)

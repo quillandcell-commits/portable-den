@@ -126,7 +126,7 @@ fun SettingsScreen(vm: LibraryViewModel, onLicenses: () -> Unit, onBack: () -> U
         ) {
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Header("Graphics")
-                Text("Default for every game (each game can override it in its details).",
+                Text("Default for every game. Each game can have its own in Game settings.",
                     style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GraphicsPreset.entries.forEach { p ->

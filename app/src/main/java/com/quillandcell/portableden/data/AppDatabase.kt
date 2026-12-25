@@ -11,9 +11,12 @@ import androidx.room.RoomDatabase
         LibraryFolder::class, Game::class, GameSettings::class, SaveStateSlot::class, ControllerProfile::class,
         Cheat::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2)], // box_art_uri
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2), // box_art_uri
+        AutoMigration(from = 2, to = 3), // game_settings.overrides (Game settings…)
+    ],
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun folders(): LibraryFolderDao

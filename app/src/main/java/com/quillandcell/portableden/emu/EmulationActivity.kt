@@ -63,7 +63,9 @@ import com.quillandcell.portableden.data.ScaleMode
 import com.quillandcell.portableden.data.ScreenFilter
 import com.quillandcell.portableden.data.ScreenOrientation
 import com.quillandcell.portableden.data.Game
+import com.quillandcell.portableden.data.GamePrefs
 import com.quillandcell.portableden.data.GameSettings
+import com.quillandcell.portableden.data.allGames
 import com.quillandcell.portableden.data.ProfileRepository
 import com.quillandcell.portableden.data.TouchVisibility
 import com.quillandcell.portableden.disc.Archive
@@ -150,6 +152,9 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     /** Remap edits this game's own layout (true) or the controller's layout for all games. */
     private var remapForGame = false
     private var cheatsOpen = false
+    private var gameSettingsOpen = false
+    /** This game's own button opacity in percent ("Game settings"), or null for the layout's own. */
+    private var ownOpacity by mutableStateOf<Int?>(null)
     /** Portrait: the picture sits at the top; controls use the space below it. */
     private var portrait by mutableStateOf(false)
     private var controlsTopPx by mutableIntStateOf(0)
@@ -226,7 +231,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         super.onCreate(savedInstanceState)
         // First of all, and not in the manifest: a fixed direction there flashed up before the player's own choice.
         settings = AppSettings(this)
-        requestedOrientation = settings.orientation.activityInfo()
+        requestedOrientation = (earlyOrientation(intent.getLongExtra(EXTRA_GAME_ID, -1)) ?: settings.orientation).activityInfo()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
@@ -257,6 +262,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
                 capturing != null -> cancelCapture()
                 remapping -> closeRemap()
                 cheatsOpen -> closeCheats()
+                gameSettingsOpen -> closeGameSettings()
                 menuOpen -> resume()
                 phase is Phase.Failed || unpackPercent != null -> finish()
                 else -> openMenu()
@@ -287,6 +293,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
                 lifecycleScope.launch { delay(8000); resumedBanner = false }
             }
             holder?.let { NativeBridge.setSurface(it.surface) } // surface may have arrived during boot
+            applyGameSettings()
             applyViewport()
             updateRunning()
             startLoops()
@@ -356,12 +363,12 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
             return "${g.displayTitle} couldn't start: $why\n\nIf the file came from another tool, try a fresh copy of your disc."
         }
         session = Session(g.id, runningOptions)
-        NativeBridge.setScreenFilter(settings.screenFilter.nativeId)
-        NativeBridge.setScaleMode(settings.scaleMode.nativeId)
+        NativeBridge.setScreenFilter(gp().screenFilter.nativeId)
+        NativeBridge.setScaleMode(gp().scaleMode.nativeId)
         NativeBridge.setVolume(settings.gameVolume / 100f)
         NativeBridge.setRewind(settings.rewindSeconds * 1000)
         // Lemuroid-style pick-up-and-play: continue from the Auto slot (with "Start fresh").
-        if ((forcedResume || settings.autoResume) && saveStates.has(g, SaveSlots.AUTO)) {
+        if ((forcedResume || gp().autoResume) && saveStates.has(g, SaveSlots.AUTO)) {
             resumedFromAuto = saveStates.load(g, SaveSlots.AUTO)
         }
         return null
@@ -518,7 +525,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         val now = SystemClock.elapsedRealtime()
         if (run && playStartedAt == 0L) playStartedAt = now
         if (!run && playStartedAt != 0L) { playedMs += now - playStartedAt; playStartedAt = 0L }
-        if (run && settings.tilt) startTilt() else stopTilt()
+        if (run && gp().tilt) startTilt() else stopTilt()
         if (!run) stopRewind()
     }
 
@@ -622,7 +629,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
                     if ((touchVisible && !menuOpen) || editingLayout) {
                         val topDp = with(LocalDensity.current) { controlsTopPx.toDp() }
                         Box(Modifier.fillMaxSize().padding(top = topDp)) { TouchControls(
-                            layout = layout,
+                            layout = ownOpacity?.takeIf { !editingLayout }?.let { layout.copy(opacity = it / 100f) } ?: layout,
                             editing = editingLayout,
                             haptics = settings.haptics,
                             onState = { s -> touchState = s; pushInput() },
@@ -708,7 +715,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
             remapForGame = remapForGame,
             hasGameLayout = gameButtons != null,
             fastForward = ffSpeed,
-            fastForwardSpeed = settings.fastForwardSpeed,
+            fastForwardSpeed = gp().fastForwardSpeed,
             slots = slots,
             hasQuickSave = slots.any { it.slot == SaveSlots.QUICK },
             upscale = gameSettings?.upscaleFactor,
@@ -716,16 +723,19 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
             coreOptions = CoreSettings.decode(gameSettings?.coreOptions),
             inheritedOptions = preset.coreOptions() + settings.coreDefaults,
             needsRestart = CoreSettings.restartNeeded(runningOptions, currentCoreOptions()),
-            scaleMode = settings.scaleMode,
+            scaleMode = gp().scaleMode,
             leftThumb = layout.leftThumb,
             rewindSeconds = settings.rewindSeconds,
-            tilt = settings.tilt,
+            tilt = gp().tilt,
             tiltDegrees = settings.tiltDegrees,
             remapping = remapping && pad != null,
             capturing = capturing,
-            orientation = settings.orientation,
-            screenFilter = settings.screenFilter,
+            orientation = gp().orientation,
+            screenFilter = gp().screenFilter,
             cheatsOpen = cheatsOpen,
+            gameSettingsOpen = gameSettingsOpen,
+            gamePrefs = gp(),
+            allGamesOpacity = ((if (portrait) layoutPortrait else layoutLandscape).opacity * 100).roundToInt(),
             cheats = cheats,
             cheatsSupported = cheatsSupported,
             undoAvailable = undoAvailable,
@@ -819,18 +829,20 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     // ---- fast-forward
     override fun setFastForward(speed: Int) {
         ffSpeed = speed.coerceIn(1, 8)
-        if (ffSpeed > 1) settings.fastForwardSpeed = ffSpeed
+        val chosen = ffSpeed
+        if (chosen > 1) scoped(GamePrefs.FF, "$chosen") { settings.fastForwardSpeed = chosen }
         NativeBridge.setFastForward(ffSpeed)
         if (menuOpen) refreshMenuModel()
     }
 
-    private fun toggleFastForward() = setFastForward(if (ffSpeed > 1) 1 else settings.fastForwardSpeed)
+    private fun toggleFastForward() = setFastForward(if (ffSpeed > 1) 1 else gp().fastForwardSpeed)
 
     override fun resume() {
         captureJob?.cancel()
         capturing = null
         remapping = false
         cheatsOpen = false
+        gameSettingsOpen = false
         menuOpen = false
         updateRunning()
     }
@@ -862,9 +874,9 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         pushOptions()
     }
 
-    override fun setScaleMode(m: ScaleMode) {
-        settings.scaleMode = m
-        NativeBridge.setScaleMode(m.nativeId)
+    override fun setScaleMode(m: ScaleMode, forGame: Boolean) {
+        scoped(GamePrefs.SCALE, m.name, forGame) { settings.scaleMode = m }
+        NativeBridge.setScaleMode(gp().scaleMode.nativeId)
         refreshMenuModel()
     }
 
@@ -905,7 +917,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     // ---- tilt steering
-    override fun setTilt(on: Boolean) { settings.tilt = on; refreshMenuModel() }
+    override fun setTilt(on: Boolean) { scoped(GamePrefs.TILT, "$on") { settings.tilt = on }; refreshMenuModel() }
     override fun setTiltDegrees(degrees: Int) { settings.tiltDegrees = degrees; refreshMenuModel() }
 
     private fun startTilt() {
@@ -929,16 +941,67 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         }
     }
 
-    override fun setOrientation(o: ScreenOrientation) {
-        settings.orientation = o
-        requestedOrientation = o.activityInfo()
+    override fun setOrientation(o: ScreenOrientation, forGame: Boolean) {
+        scoped(GamePrefs.ORIENTATION, o.name, forGame) { settings.orientation = o }
+        requestedOrientation = gp().orientation.activityInfo()
         refreshMenuModel()
     }
 
     override fun setScreenFilter(f: ScreenFilter) {
-        settings.screenFilter = f
-        NativeBridge.setScreenFilter(f.nativeId)
+        scoped(GamePrefs.FILTER, f.name) { settings.screenFilter = f }
+        NativeBridge.setScreenFilter(gp().screenFilter.nativeId)
         refreshMenuModel()
+    }
+
+    // ---- Game settings (this game's own values; see GamePrefs)
+    private fun gp() = GamePrefs(settings.allGames(), gameSettings)
+
+    /**
+     * A change made in the pause menu: it goes to this game's own value if the game has one (or the
+     * player chose "This game only"), and to the setting for all games otherwise.
+     */
+    private fun scoped(key: String, value: String, forGame: Boolean = false, allGames: () -> Unit) {
+        if (forGame || gp().hasOwn(key)) saveGameSettings { GamePrefs.with(it, key, value) } else allGames()
+    }
+
+    /** The game's own screen direction, read before the first frame so it never flashes the other way. */
+    private fun earlyOrientation(gameId: Long): ScreenOrientation? = runCatching {
+        (application as PortableDenApp).database.openHelper.readableDatabase
+            .query("SELECT overrides FROM game_settings WHERE game_id = ?", arrayOf<Any>(gameId))
+            .use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()?.let { GamePrefs.decode(it)[GamePrefs.ORIENTATION] }
+        ?.let { n -> ScreenOrientation.entries.firstOrNull { it.name == n } }
+
+    /** Applies everything Game settings controls, straight away. */
+    private fun applyGameSettings() {
+        val p = gp()
+        requestedOrientation = p.orientation.activityInfo()
+        NativeBridge.setScaleMode(p.scaleMode.nativeId)
+        NativeBridge.setScreenFilter(p.screenFilter.nativeId)
+        if (touchVisibility != p.touchVisibility) {
+            touchVisibility = p.touchVisibility
+            touchVisible = p.touchVisibility != TouchVisibility.NEVER
+        }
+        ownOpacity = p.buttonOpacity
+        if (ffSpeed > 1 && ffSpeed != p.fastForwardSpeed) { ffSpeed = p.fastForwardSpeed; NativeBridge.setFastForward(ffSpeed) }
+        updateRunning() // tilt
+        if (preset != p.preset) preset = p.preset
+        if (gameLoaded) pushOptions() else refreshMenuModel() // graphics and resolution
+    }
+
+    override fun openGameSettings() { gameSettingsOpen = true; refreshMenuModel() }
+
+    /** Closing Game settings goes straight back to the game. */
+    override fun closeGameSettings() = resume()
+
+    override fun setGameSetting(key: String, value: String?) {
+        saveGameSettings { GamePrefs.with(it, key, value) }
+        applyGameSettings()
+    }
+
+    override fun clearGameSettings() {
+        saveGameSettings { GamePrefs.cleared(it) }
+        applyGameSettings()
     }
 
     // ---- cheats
@@ -1107,22 +1170,30 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     override fun setTouchVisibility(v: TouchVisibility) {
+        scoped(GamePrefs.CONTROLS, v.name) { settings.touchVisibility = v }
         touchVisibility = v
-        settings.touchVisibility = v
         touchVisible = v != TouchVisibility.NEVER
         refreshMenuModel()
     }
 
     override fun editTouchLayout() {
         menuOpen = false
+        // The editor's opacity slider shows (and changes) this game's own opacity when it has one.
+        ownOpacity?.let { layout = layout.copy(opacity = it / 100f) }
         editingLayout = true
         updateRunning() // stays paused while editing
     }
 
     private fun finishEditing() {
         editingLayout = false
-        val l = layout
+        var l = layout
         val forPortrait = portrait
+        if (gp().hasOwn(GamePrefs.OPACITY)) {
+            saveGameSettings { GamePrefs.with(it, GamePrefs.OPACITY, "${(l.opacity * 100).roundToInt()}") }
+            ownOpacity = gp().buttonOpacity
+            l = l.copy(opacity = (if (forPortrait) layoutPortrait else layoutLandscape).opacity)
+            layout = l
+        }
         if (forPortrait) layoutPortrait = l else layoutLandscape = l
         lifecycleScope.launch(Dispatchers.IO) { profiles.saveTouchLayout(l, portrait = forPortrait) }
         updateRunning()

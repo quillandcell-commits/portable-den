@@ -92,6 +92,8 @@ data class GameSettings(
     @ColumnInfo(name = "core_options") val coreOptions: String? = null,
     /** Button layout for this game only (GamepadProfile.encodeButtons), else per controller. */
     @ColumnInfo(name = "button_map") val buttonMap: String? = null,
+    /** This game's own screen and play choices (GamePrefs.encode), or null. */
+    @ColumnInfo(name = "overrides") val overrides: String? = null,
 )
 
 /** A cheat code for one game (CWCheat format, one "0xXXXXXXXX 0xYYYYYYYY" per line). */
