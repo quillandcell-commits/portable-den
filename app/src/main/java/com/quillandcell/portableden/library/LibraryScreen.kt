@@ -88,6 +88,7 @@ fun LibraryScreen(vm: LibraryViewModel, onPlay: (Long) -> Unit, onSettings: () -
     var viewOpen by remember { mutableStateOf(false) }
     var detailsFor by rememberSaveable { mutableStateOf<Long?>(null) }
     val snackbar = remember { SnackbarHostState() }
+    com.quillandcell.portableden.ui.ReviewPromptEffect()
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         uri?.let { vm.addFolder(it) }

@@ -93,6 +93,7 @@ fun HomeScreen(
     }
     val recent = state.recent.map { it.game }.filter { it.lastPlayedAt != null }
     val last = recent.firstOrNull()
+    com.quillandcell.portableden.ui.ReviewPromptEffect()
 
     Box(Modifier.fillMaxSize().background(Den.BG), contentAlignment = Alignment.TopCenter) {
         Column(

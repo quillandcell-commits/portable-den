@@ -25,8 +25,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Bump versionCode by 1 for every upload to Play; versionName is what players see.
-        versionCode = 5
-        versionName = "1.2.0"
+        versionCode = 6
+        versionName = "1.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Each instrumented test gets a fresh process (libretro cores are process-global).
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
@@ -83,6 +83,7 @@ room {
 
 dependencies {
     implementation(project(":emubridge"))
+    implementation("com.google.android.play:review:2.0.2")
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

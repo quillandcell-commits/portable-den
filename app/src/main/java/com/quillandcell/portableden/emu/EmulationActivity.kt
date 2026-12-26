@@ -573,6 +573,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
                         if (saveStates.save(g, SaveSlots.AUTO)) runBlocking { saveStates.record(g, SaveSlots.AUTO) }
                     }
                     runCatching { runBlocking { db.games().recordPlay(g.id, System.currentTimeMillis(), seconds) } }
+                    runCatching { com.quillandcell.portableden.data.ReviewPrompt.recordSession(applicationContext, seconds) }
                 }
                 NativeBridge.stop()
             }.apply { start() }
