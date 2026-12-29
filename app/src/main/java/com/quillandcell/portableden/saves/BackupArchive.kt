@@ -163,8 +163,9 @@ object BackupArchive {
         }
     }
 
-    fun restore(input: InputStream, filesDir: File, keepNewer: Boolean = false): Summary =
-        exclusive(filesDir) { restoreLocked(input, filesDir, keepNewer) }
+    /** [beforeStart] runs once the lock is held (e.g. "no game is open"); throw from it to refuse. */
+    fun restore(input: InputStream, filesDir: File, keepNewer: Boolean = false, beforeStart: () -> Unit = {}): Summary =
+        exclusive(filesDir) { beforeStart(); restoreLocked(input, filesDir, keepNewer) }
 
     private fun restoreLocked(input: InputStream, filesDir: File, keepNewer: Boolean): Summary {
         val canonicalRoot = filesDir.canonicalFile
@@ -254,9 +255,11 @@ object BackupArchive {
                     val incomingState = files.firstOrNull { isState(it.target) }
                     val same = t.parentFile?.listFiles { x -> x.isFile && x.nameWithoutExtension == t.nameWithoutExtension }?.toList().orEmpty()
                     if (keepNewer) {
-                        // Age is the save state's own; a picture on its own never decides.
+                        // States compare with states, pictures with pictures; a leftover picture never
+                        // keeps out a state the player doesn't have.
                         val theirsT = incomingState?.time ?: theirs
-                        val oursT = (same.firstOrNull(isState) ?: same.firstOrNull())?.lastModified()
+                        val oursT = if (incomingState != null) same.firstOrNull(isState)?.lastModified()
+                            else same.firstOrNull { !isState(it) }?.lastModified()
                         if (oursT != null && (theirsT <= 0 || oursT >= theirsT)) continue
                     }
                     for (f in files) {
@@ -278,25 +281,28 @@ object BackupArchive {
             try {
                 steps.forEachIndexed { i, st ->
                     val aside = if (st.live.exists()) File(old, "$i") else null
-                    record(journal, "STEP", st.live.path, aside?.path ?: "-")
+                    record(journal, "STEP", enc(st.live.path), aside?.path?.let(::enc) ?: "-")
                     if (aside != null) check(st.live.renameTo(aside)) { "couldn't make room for ${st.live.name}" }
                     st.incoming?.let { inc ->
                         st.live.parentFile?.mkdirs()
                         check(inc.renameTo(st.live)) { "couldn't put ${st.live.name} in place" }
                     }
                 }
-                // The new files and folder entries reach storage before the restore is called done.
-                steps.mapNotNull { it.live.parentFile }.distinct().forEach { syncDir(it) }
-                syncDir(old)
+                // The new files and every folder entry reach storage before the restore is called done.
+                val synced = steps.all { st -> st.live.parentFile?.let { syncDir(it) } != false && (!st.live.isDirectory || syncTree(st.live)) } &&
+                    syncDir(old) && syncDir(work)
+                check(synced) { "couldn't save the restored files to storage" }
             } catch (t: Throwable) {
                 if (rollBack(work, canonicalRoot)) { keepWork = false; throw IllegalStateException("Restoring stopped partway, so nothing was changed (${t.message}).") }
-                throw IllegalStateException("Restoring stopped partway. Portable Den will put your saves back the next time it starts.")
+                keep(work); keepWork = true
+                throw IllegalStateException(KEPT_MESSAGE)
             }
             // Committed once this record is on disk. If writing it fails, the restore is undone instead.
             val committed = runCatching { record(journal, DONE) }.isSuccess
             if (!committed) {
                 if (rollBack(work, canonicalRoot)) { keepWork = false; throw IllegalStateException("Restoring couldn't finish, so nothing was changed.") }
-                throw IllegalStateException("Restoring couldn't finish. Portable Den will put your saves back the next time it starts.")
+                keep(work); keepWork = true
+                throw IllegalStateException(KEPT_MESSAGE)
             }
             keepWork = false
             return Summary(count, bytes, config)
@@ -307,15 +313,22 @@ object BackupArchive {
 
     internal const val JOURNAL = "journal.txt"
     internal const val DONE = "DONE"
+    const val KEPT_MESSAGE = "Restoring stopped partway and couldn't be fully undone. Your earlier saves are kept safe " +
+        "inside Portable Den; contact support@quillandcell.com and we'll help you get them back."
     private const val ROLLBACK = "ROLLBACK"
+
+    /** Paths go into the journal encoded, so no file name can break a record apart. */
+    internal fun enc(path: String): String = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(path.toByteArray())
+    internal fun dec(field: String): String? = runCatching { String(java.util.Base64.getUrlDecoder().decode(field)) }.getOrNull()
 
     private fun crc(text: String) = java.util.zip.CRC32().apply { update(text.toByteArray()) }.value.toString(16)
 
     /** One journal record: fields, then a checksum of them, then a line break; flushed to storage. */
     internal fun record(journal: File, vararg fields: String) {
+        require(fields.none { '\t' in it || '\n' in it }) { "bad journal field" }
         val body = fields.joinToString("\t")
         java.io.FileOutputStream(journal, true).use { it.write("$body\t${crc(body)}\n".toByteArray()); it.fd.sync() }
-        journal.parentFile?.let { syncDir(it) }
+        journal.parentFile?.let { check(syncDir(it)) { "couldn't save the restore log" } }
     }
 
     /** Complete, intact records only: a line cut short by a crash (no checksum match) never counts. */
@@ -331,12 +344,25 @@ object BackupArchive {
         }
     }
 
-    /** Folder entries (renames) made durable; best effort where the platform can't (desktop tests). */
-    private fun syncDir(dir: File) {
-        runCatching {
+    /**
+     * Makes a folder's entries (renames, new files) durable. False if that failed on the phone; on a
+     * desktop JVM (unit tests) there is no android.system.Os and this is skipped.
+     */
+    private fun syncDir(dir: File): Boolean {
+        if (System.getProperty("java.vm.name") != "Dalvik") return true // desktop unit tests: no android.system.Os
+        return try {
             val fd = android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0)
             try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
-        }
+            true
+        } catch (e: Exception) { false }
+    }
+
+    /** Every folder in [tree] (deepest first) and the folder holding it. */
+    private fun syncTree(tree: File): Boolean {
+        var ok = true
+        if (tree.isDirectory) tree.walkBottomUp().filter { it.isDirectory }.forEach { if (!syncDir(it)) ok = false }
+        tree.parentFile?.let { if (!syncDir(it)) ok = false }
+        return ok
     }
 
     /**
@@ -349,18 +375,23 @@ object BackupArchive {
         val journal = File(work, JOURNAL)
         val recs = records(journal)
         if (recs.none { it[0] == "STEP" }) return@runCatching true
+        // Every record must make sense before anything is touched; otherwise leave it all alone.
+        val steps = recs.filter { it[0] == "STEP" }.map { r ->
+            check(r.size == 3) { "unreadable restore log" }
+            val live = File(dec(r[1]) ?: error("unreadable restore log"))
+            val aside = if (r[2] == "-") null else File(dec(r[2]) ?: error("unreadable restore log"))
+            live to aside
+        }
         if (recs.lastOrNull()?.get(0) != ROLLBACK) record(journal, ROLLBACK)
         val oldDir = File(work, "old").canonicalPath + File.separator
         val allowed = ROOTS.map { File(root, it).canonicalPath + File.separator }
         var ok = true
-        for (r in recs.filter { it[0] == "STEP" && it.size == 3 }.asReversed()) {
-            val live = File(r[1]); val asidePath = r[2]
+        for ((live, aside) in steps.asReversed()) {
             if (allowed.none { live.canonicalPath.startsWith(it) }) { ok = false; continue }
-            if (asidePath == "-") {
+            if (aside == null) {
                 if (live.exists() && !live.deleteRecursively()) ok = false
                 continue
             }
-            val aside = File(asidePath)
             if (!aside.canonicalPath.startsWith(oldDir)) { ok = false; continue }
             if (!aside.exists()) continue // this step never started: the original is still in place
             if (live.exists() && !live.deleteRecursively()) { ok = false; continue }
@@ -371,6 +402,17 @@ object BackupArchive {
     }.getOrDefault(false)
 
     /**
+     * An undo that couldn't finish is never retried later (a retry could overwrite saves made since):
+     * its folder, with every original still in it, is renamed "kept-..." and left for the player.
+     */
+    private fun keep(work: File) {
+        work.renameTo(File(work.parentFile, "kept-" + work.name.removePrefix("restore-")))
+    }
+
+    /** Folders of originals from restores that couldn't be undone; shown in Settings (Saves). */
+    fun keptFolders(filesDir: File): List<File> = filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("kept-") }?.toList().orEmpty()
+
+    /**
      * Call once when the app starts: finishes the clean-up of any restore that was interrupted (the
      * app closed or the phone turned off halfway), putting the player's original saves back.
      */
@@ -378,9 +420,11 @@ object BackupArchive {
         val root = filesDir.canonicalFile
         filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("restore-") }?.forEach { work ->
             val last = records(File(work, JOURNAL)).lastOrNull()?.get(0)
-            // DONE as the last record: committed. Anything else: undo (if the undo can't finish, the
-            // work folder, with the originals in it, stays for the next try).
-            if (last == DONE || rollBack(work, root)) work.deleteRecursively()
+            when {
+                last == DONE -> work.deleteRecursively() // committed
+                rollBack(work, root) -> work.deleteRecursively() // undone
+                else -> keep(work) // never retried: originals kept, nothing later gets overwritten
+            }
         }
     }
 }

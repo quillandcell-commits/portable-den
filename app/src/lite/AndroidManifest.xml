@@ -4,6 +4,10 @@
     <!-- Lite unlocks while the paid Portable Den is installed (package and certificate checked, edition/Edition.kt). -->
     <queries>
         <package android:name="com.quillandcell.portableden" />
+        <!-- Other Dens' Lite editions, so More from the Den can show "Open" when one is installed. -->
+        <package android:name="com.quillandcell.den64.lite" />
+        <package android:name="com.quillandcell.cartridgeden.lite" />
+        <package android:name="com.quillandcell.dsden.lite" />
     </queries>
     <application>
         <!-- Gives the genuine Portable Den (caller checked in code) one backup .zip of Lite's saves and settings. -->

@@ -60,12 +60,13 @@ object DenFamily {
         DenApp("den64", "com.quillandcell.den64", "Den64", "Plays your .z64, .n64 and .v64 games", listed = true),
         DenApp("discden", "com.quillandcell.discden", "Disc Den", "Plays your .cue, .chd and .pbp disc games", listed = true),
         DenApp("portableden", "com.quillandcell.portableden", "Portable Den", "Plays your .iso, .cso and .chd handheld games", listed = true),
-        // Lite editions: set listed = true once each one is live on Google Play.
-        DenApp("portabledenlite", "com.quillandcell.portableden.lite", "Portable Den Lite", "Plays your .iso, .cso and .chd games at no cost", listed = false),
-        DenApp("cartdenlite", "com.quillandcell.cartridgeden.lite", "Cartridge Den Lite", "Plays your .gba, .gbc and .gb games at no cost", listed = false),
-        DenApp("dsdenlite", "com.quillandcell.dsden.lite", "DS Den Lite", "Plays your .nds games at no cost", listed = false),
-        DenApp("bitdenlite", "com.quillandcell.bitden.lite", "16-Bit Den Lite", "Plays your .sfc and .smc games at no cost", listed = false),
-        DenApp("den64lite", "com.quillandcell.den64.lite", "Den64 Lite", "Plays your .z64, .n64 and .v64 games at no cost", listed = false)
+        // Lite editions: set listed = true once each one is live on Google Play. A Lite app shows its own
+        // full edition first, then the other Lite editions in this order.
+        DenApp("den64lite", "com.quillandcell.den64.lite", "Den64 Lite", "Plays .z64, .n64 and .v64 at no cost", listed = true),
+        DenApp("cartdenlite", "com.quillandcell.cartridgeden.lite", "Cartridge Den Lite", "Plays .gba, .gbc and .gb at no cost", listed = true),
+        DenApp("dsdenlite", "com.quillandcell.dsden.lite", "DS Den Lite", "Plays your .nds games at no cost", listed = true),
+        DenApp("bitdenlite", "com.quillandcell.bitden.lite", "16-Bit Den Lite", "Plays .sfc and .smc at no cost", listed = false),
+        DenApp("portabledenlite", "com.quillandcell.portableden.lite", "Portable Den Lite", "Plays .iso, .cso and .chd at no cost", listed = false)
     )
 
     /** Colors so each app can match its own theme. */

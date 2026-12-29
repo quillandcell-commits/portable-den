@@ -111,7 +111,7 @@ class SavesTest {
         // The app is killed right after the original folder was moved aside (its record was written first).
         val work = File(b, "restore-1").apply { mkdirs() }
         val live = File(b, "saves/PSP/SAVEDATA/G").canonicalFile; val aside = File(work, "old/0").apply { parentFile!!.mkdirs() }
-        BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", live.path, aside.path)
+        BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", BackupArchive.enc(live.path), BackupArchive.enc(aside.path))
         assertTrue(live.renameTo(aside))
         BackupArchive.recover(b)
         assertEquals("original", File(live, "DATA.BIN").readText()); assertEquals("original-sub", File(live, "sub/x.bin").readText())
@@ -135,10 +135,11 @@ class SavesTest {
         val b = phone("p2")
         put(b, "system/important.txt", "keep")
         val work = File(b, "restore-3").apply { mkdirs() }
-        BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", File(b, "system").canonicalPath, "-")
+        BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", BackupArchive.enc(File(b, "system").canonicalPath), "-")
         BackupArchive.recover(b)
         assertEquals("keep", File(b, "system/important.txt").readText())
-        assertTrue(work.exists()) // not cleaned up: kept for a look rather than guessed at
+        assertTrue(File(b, "kept-3").exists()) // set aside for the player, never replayed
+        BackupArchive.recover(b); assertEquals("keep", File(b, "system/important.txt").readText())
     }
 
     @Test fun aRollBackRecordAfterDoneMeansUndo() {
@@ -148,9 +149,34 @@ class SavesTest {
         val live = File(b, "saves/PSP/SAVEDATA/G").canonicalFile
         val aside = File(work, "old/0").apply { mkdirs(); File(this, "DATA.BIN").writeText("original") }
         val j = File(work, BackupArchive.JOURNAL)
-        BackupArchive.record(j, "STEP", live.path, aside.path); BackupArchive.record(j, BackupArchive.DONE); BackupArchive.record(j, "ROLLBACK")
+        BackupArchive.record(j, "STEP", BackupArchive.enc(live.path), BackupArchive.enc(aside.path)); BackupArchive.record(j, BackupArchive.DONE); BackupArchive.record(j, "ROLLBACK")
         BackupArchive.recover(b)
         assertEquals("original", File(live, "DATA.BIN").readText()); assertFalse(work.exists())
+    }
+
+    @Test fun aLogThatCantBeReadIsKeptNotReplayed() {
+        val b = phone("p4")
+        put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "played-since")
+        val work = File(b, "restore-5").apply { mkdirs() }
+        File(work, "old/0").apply { mkdirs(); File(this, "DATA.BIN").writeText("original") }
+        // A checksummed record whose fields can't be decoded: nothing may be touched.
+        BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", "not base64 !!", "also bad")
+        BackupArchive.recover(b)
+        assertEquals("played-since", File(b, "saves/PSP/SAVEDATA/G/DATA.BIN").readText())
+        assertEquals("original", File(b, "kept-5/old/0/DATA.BIN").readText())
+        BackupArchive.recover(b) // and it is never retried
+        assertEquals("played-since", File(b, "saves/PSP/SAVEDATA/G/DATA.BIN").readText())
+    }
+
+    @Test fun pathsWithTabsAndLineBreaksSurviveTheJournal() {
+        // Android allows these in file names (Windows, where these tests run, does not).
+        val odd = "/data/user/0/x/files/saves/PSP/SAVEDATA/A\tB\nC"
+        val e = BackupArchive.enc(odd)
+        assertFalse('\t' in e || '\n' in e)
+        assertEquals(odd, BackupArchive.dec(e))
+        val j = File(tmp.newFolder("j"), BackupArchive.JOURNAL)
+        BackupArchive.record(j, "STEP", e, "-") // accepted: no raw delimiters reach the file
+        assertThrows(IllegalArgumentException::class.java) { BackupArchive.record(j, "STEP", odd, "-") }
     }
 
     @Test fun aPictureAloneNeverRemovesItsSaveState() {
@@ -172,6 +198,15 @@ class SavesTest {
         put(full, "states/KEY/slot1.state", "full-state"); File(full, "states/KEY/slot1.state").setLastModified(2_000_000_000_000)
         z.inputStream().use { BackupArchive.restore(it, full, keepNewer = true) }
         assertEquals("full-state", File(full, "states/KEY/slot1.state").readText())
+    }
+
+    @Test fun anOrphanPictureNeverKeepsOutAState() {
+        val lite = phone("s5"); val full = phone("s6")
+        put(lite, "states/KEY/slot2.state", "lite-state"); File(lite, "states/KEY/slot2.state").setLastModified(1_000_000_000_000)
+        val z = backupOf(lite, "orph.zip")
+        put(full, "states/KEY/slot2.png", "old-pic"); File(full, "states/KEY/slot2.png").setLastModified(2_000_000_000_000)
+        z.inputStream().use { BackupArchive.restore(it, full, keepNewer = true) }
+        assertEquals("lite-state", File(full, "states/KEY/slot2.state").readText())
     }
 
     @Test fun aBrokenTexturePackLeavesNothingBehind() {
