@@ -14,7 +14,7 @@ android {
         minSdk = 26
         ndk {
             // arm64 = every phone we target; x86_64 = Android Studio emulator.
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         }
         externalNativeBuild {
             cmake {

@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
                 val liteOffer by vm.liteOffer.collectAsState()
                 val folderHint by vm.folderHint.collectAsState()
                 val folderAgain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-                    vm.dismissFolderHint()
+                    vm.folderHintAnswered(chosen = uri != null)
                     uri?.let { vm.addFolder(it) }
                 }
                 if (liteOffer) {
@@ -120,8 +120,8 @@ class MainActivity : ComponentActivity() {
                         onDismissRequest = {},
                         title = { Text("Bring over your Lite saves?") },
                         text = {
-                            Text("${Edition.LITE_NAME} is on this phone. Copy its game saves, save states, settings and favourites " +
-                                "into ${Edition.FULL_NAME}? Saves with the same name here are replaced. Lite keeps its own copy.")
+                            Text("${Edition.LITE_NAME} is on this phone. Copy its game saves and save states " +
+                                "into ${Edition.FULL_NAME}? Where both have the same save, the newer one is kept. Lite keeps its own copy.")
                         },
                         confirmButton = { Button(onClick = { vm.importFromLite() }) { Text("Copy now") } },
                         dismissButton = { TextButton(onClick = { vm.dismissLiteOffer() }) { Text("Not now") } },

@@ -33,7 +33,7 @@ android {
         // Den signed with one of these, and Portable Den imports only from a Lite signed with one of these.
         buildConfigField("String", "FULL_CERTS", "\"C3C8C467F3BCE792D7C41EE594DE14ACFB41A741C33A3D1A3FC6AEF683596084,230EF26519B807C6147E9A66582A15B575D1FC53975424A7E9E8C30D4323BF69,F0EC231031951DB80CC7EB660E14BCF6E47344A170860ED44D7AD7235910E44E,1BD5D246160C8CA2F105992436D216B6F461A44CC0E1342AA6682EB083E755F4\"")
         // TODO when Lite is on Play: add its Play app signing certificate(s) from Play Console > App integrity.
-        buildConfigField("String", "LITE_CERTS", "\"9B9AAFFCF426BB9BB2BED694AE5B90C0ADCD6FB28040009EBB20E2868F621477\"")
+        buildConfigField("String", "LITE_CERTS", "\"A2DCA5D91980635BDE425F50C6BCFCB386A9306B875A74D999DC495FB012382E,08B75880F1F3A96A03F4D4F46942D41A7637B952BF8637F1AD66EEDBB390B0B2,ABE57BC42EE5F6D7A416B7C93E243A7B03663C120DCCAAD56CEEB50AB3BA1641,9B9AAFFCF426BB9BB2BED694AE5B90C0ADCD6FB28040009EBB20E2868F621477\"")
         // Each instrumented test gets a fresh process (libretro cores are process-global).
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
         ndk {
@@ -116,7 +116,8 @@ room {
 
 dependencies {
     implementation(project(":emubridge"))
-    implementation("com.google.android.play:review:2.0.2")
+    // In-app review prompt: the full edition only. Lite ships no Google Play Core library (data/ReviewPrompt.kt is a stub there).
+    "fullImplementation"("com.google.android.play:review:2.0.2")
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

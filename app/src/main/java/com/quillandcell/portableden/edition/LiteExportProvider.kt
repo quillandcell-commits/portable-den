@@ -28,10 +28,9 @@ class LiteExportProvider : ContentProvider() {
         val callers = ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
         if (Edition.FULL_PACKAGE !in callers || !Edition.fullInstalled(ctx)) throw SecurityException("Only Portable Den can read this")
         val app = ctx.applicationContext as Application
-        val temp = File(app.cacheDir, "lite-export.zip")
+        val temp = File.createTempFile("lite-export", ".zip", app.cacheDir) // one file per request
         val identity = Binder.clearCallingIdentity()
         try {
-            temp.delete()
             runBlocking {
                 val content = BackupContent(app)
                 temp.outputStream().use { BackupArchive.write(app.filesDir, it, content.titles(), content.config()) }

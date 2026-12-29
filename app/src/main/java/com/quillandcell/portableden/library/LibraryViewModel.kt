@@ -478,6 +478,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissLiteOffer() { settings.liteImportAsked = true; liteOffer.value = false }
     fun dismissFolderHint() { settings.folderHints = emptyList(); folderHint.value = null }
+    /** The folder picker came back: the hint is used up only when a folder was actually chosen. */
+    fun folderHintAnswered(chosen: Boolean) {
+        if (chosen) dismissFolderHint() else folderHint.value = null // asked again next time a backup or Lite import brings it
+    }
 
     /** Copies Lite's saves, save states, settings, favourites and folder list into Portable Den. */
     fun importFromLite() = viewModelScope.launch(Dispatchers.IO) {
@@ -489,13 +493,19 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             check(Edition.liteInstalled(app)) { "Portable Den Lite isn't on this phone." }
             val owner = app.packageManager.resolveContentProvider(Edition.LITE_EXPORT_AUTHORITY, 0)?.packageName
             check(owner == Edition.LITE_PACKAGE) { "Update Portable Den Lite first." }
+            // A Portable Den that's already in use keeps its own settings, layouts and favourites; Lite's
+            // only fill a fresh one. Saves and states: whichever copy is newer wins.
+            val fresh = db.folders().observeAllOnce().isEmpty() && db.games().observeLibraryOnce().isEmpty() &&
+                File(app.filesDir, "states").walkTopDown().none { it.isFile }
             val summary = backupLock.withLock {
                 val input = resolver.openInputStream(Uri.parse("content://${Edition.LITE_EXPORT_AUTHORITY}/backup.zip"))
                     ?: error("Portable Den Lite didn't answer.")
-                input.use { BackupArchive.restore(it, app.filesDir) }
+                input.use { BackupArchive.restore(it, app.filesDir, keepNewer = true) }
             }
-            applyBackupConfig(summary.config)
-            "Brought over ${summary.files} save file${if (summary.files == 1) "" else "s"} from Portable Den Lite, plus its settings and favourites"
+            if (fresh) applyBackupConfig(summary.config)
+            else summary.config["library.txt"]?.let { applyBackupConfig(mapOf("library.txt" to it)) } // folder hint only
+            "Brought over ${summary.files} save file${if (summary.files == 1) "" else "s"} from Portable Den Lite" +
+                if (fresh) ", plus its settings and favourites" else ""
         }.getOrElse { "Couldn't copy from Portable Den Lite: ${it.message}" }
         status.update { it.copy(message = msg) }
     }

@@ -115,46 +115,82 @@ object BackupArchive {
         temp.delete()
     }
 
+    /** Largest single file and largest total a restore accepts (save states are tens of MB). */
+    private const val MAX_ENTRY_BYTES = 1L shl 30
+    private const val MAX_TOTAL_BYTES = 8L shl 30
+
     /**
      * Restores a backup into [filesDir]. Only "saves/", "states/" and "covers/" entries are accepted and
      * path traversal ("../") is rejected, so a crafted zip can't write anywhere else.
-     * Existing files with the same name are replaced; everything else is left alone.
+     *
+     * Everything is unpacked to a staging folder first and checked; only then are files moved into
+     * place, so a broken or truncated zip changes nothing. [keepNewer]: a file that already exists and
+     * is at least as new as the one in the zip is kept (used when Portable Den brings over Lite's saves).
      */
-    fun restore(input: InputStream, filesDir: File): Summary {
-        var count = 0
-        var bytes = 0L
+    fun restore(input: InputStream, filesDir: File, keepNewer: Boolean = false): Summary {
         val canonicalRoot = filesDir.canonicalFile
         val config = mutableMapOf<String, String>()
-        ZipInputStream(input.buffered()).use { zip ->
-            // Our backups always start with the manifest: check before touching any file.
-            require(zip.nextEntry?.name == MANIFEST) { "This file isn't a Portable Den backup." }
-            while (true) {
-                val e = zip.nextEntry ?: break
-                if (e.isDirectory) continue
-                // Config is handed back as text, never written to disk; exact names only.
-                if (e.name.startsWith("config/")) {
-                    val name = e.name.removePrefix("config/")
-                    if (name in CONFIG_FILES) {
-                        readCapped(zip, CONFIG_MAX_BYTES)?.let { config[name] = String(it) }
+        val staging = File(filesDir, "restore-staging").apply { deleteRecursively(); mkdirs() }
+        data class Staged(val file: File, val target: File, val time: Long)
+        val staged = mutableListOf<Staged>()
+        try {
+            var total = 0L
+            ZipInputStream(input.buffered()).use { zip ->
+                // Our backups always start with the manifest: check before touching any file.
+                require(zip.nextEntry?.name == MANIFEST) { "This file isn't a Portable Den backup." }
+                while (true) {
+                    val e = zip.nextEntry ?: break
+                    if (e.isDirectory) continue
+                    // Config is handed back as text, never written to disk; exact names only.
+                    if (e.name.startsWith("config/")) {
+                        val name = e.name.removePrefix("config/")
+                        if (name in CONFIG_FILES) {
+                            readCapped(zip, CONFIG_MAX_BYTES)?.let { config[name] = String(it) }
+                        }
+                        continue
                     }
-                    continue
+                    val target = File(filesDir, e.name).canonicalFile
+                    // Resolve first, then check: the real location must be inside one of the roots
+                    // ("saves/../system/x" resolves to system/ and is skipped), and be a file type we'd
+                    // have written ourselves.
+                    val root = ROOTS.firstOrNull {
+                        target.path.startsWith(File(canonicalRoot, it).path + File.separator)
+                    } ?: continue
+                    if (!belongs(root, target.relativeTo(File(canonicalRoot, root)).invariantSeparatorsPath)) continue
+                    val tmp = File(staging, "${staged.size}.part")
+                    var size = 0L
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = zip.read(buf)
+                            if (n < 0) break
+                            size += n; total += n
+                            require(size <= MAX_ENTRY_BYTES && total <= MAX_TOTAL_BYTES) { "This backup is too large to restore." }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    staged += Staged(tmp, target, e.time)
                 }
-                val target = File(filesDir, e.name).canonicalFile
-                // Resolve first, then check: the real location must be inside one of the roots
-                // ("saves/../system/x" resolves to system/ and is skipped), and be a file type we'd
-                // have written ourselves.
-                val root = ROOTS.firstOrNull {
-                    target.path.startsWith(File(canonicalRoot, it).path + File.separator)
-                } ?: continue
-                if (!belongs(root, target.relativeTo(File(canonicalRoot, root)).invariantSeparatorsPath)) continue
-                target.parentFile?.mkdirs()
-                val tmp = File(target.path + ".tmp")
-                tmp.outputStream().use { bytes += zip.copyTo(it) }
-                if (!tmp.renameTo(target)) { target.delete(); tmp.renameTo(target) }
-                if (e.time > 0) target.setLastModified(e.time)
-                count++
             }
+            // The whole zip read cleanly: now put the files in place.
+            var count = 0
+            var bytes = 0L
+            for (s in staged) {
+                if (keepNewer && s.target.isFile && s.time > 0 && s.target.lastModified() >= s.time) continue
+                s.target.parentFile?.mkdirs()
+                val len = s.file.length()
+                val moved = s.file.renameTo(s.target) || run {
+                    // Different volume or a file in the way: copy, and only then count it.
+                    runCatching { s.file.copyTo(s.target, overwrite = true); s.file.delete(); true }.getOrDefault(false)
+                }
+                if (!moved) continue
+                if (s.time > 0) s.target.setLastModified(s.time)
+                count++
+                bytes += len
+            }
+            return Summary(count, bytes, config)
+        } finally {
+            staging.deleteRecursively()
         }
-        return Summary(count, bytes, config)
     }
 }

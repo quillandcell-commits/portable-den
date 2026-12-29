@@ -544,6 +544,9 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         val wasLocked = locked
         Edition.refresh(this)
         if (wasLocked && !locked) unlockedNow()
+        // Portable Den was removed during a game: restart it (from the Auto slot, nothing is lost) so
+        // HD, cheats, fast-forward, this game's settings and its buttons are all switched off cleanly.
+        if (!wasLocked && locked && gameLoaded) { ffSpeed = 1; NativeBridge.setFastForward(1); restartToApply() }
         resumed = true
         updateRunning()
     }
@@ -642,8 +645,10 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
                 Phase.Running -> {
                     if ((touchVisible && !menuOpen) || editingLayout) {
                         val topDp = with(LocalDensity.current) { controlsTopPx.toDp() }
+                        // Lite: combo buttons are off for drawing and for touch input alike (the editor still shows them, locked).
+                        val playLayout = if (locked && !editingLayout) layout.withShown(TouchElement.COMBO1, false).withShown(TouchElement.COMBO2, false) else layout
                         Box(Modifier.fillMaxSize().padding(top = topDp)) { TouchControls(
-                            layout = ownOpacity?.takeIf { !editingLayout }?.let { layout.copy(opacity = it / 100f) } ?: layout,
+                            layout = ownOpacity?.takeIf { !editingLayout }?.let { playLayout.copy(opacity = it / 100f) } ?: playLayout,
                             editing = editingLayout,
                             haptics = settings.haptics,
                             onState = { s -> touchState = s; pushInput() },

@@ -1,6 +1,8 @@
 package com.quillandcell.portableden.edition
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +55,7 @@ val FULL_FEATURES = listOf(
  * The one upgrade screen. Shown only when the player taps a locked feature, never on its own.
  * [fullInstalled]: Portable Den is already on this phone (normally Lite is then unlocked already).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UpgradeContent(fullInstalled: Boolean, onGet: () -> Unit, onNotNow: () -> Unit, modifier: Modifier = Modifier) {
     val focus = remember { FocusRequester() }
@@ -75,14 +78,15 @@ fun UpgradeContent(fullInstalled: Boolean, onGet: () -> Unit, onNotNow: () -> Un
             }
             Text(
                 "One purchase on Google Play, no subscription, no ads. With ${Edition.FULL_NAME} on this phone, " +
-                    "Lite unlocks everything by itself, and ${Edition.FULL_NAME} offers to bring over your saves, " +
-                    "save states, settings and favourites. Bought it before? Google Play lets you install it again at no cost.",
+                    "Lite unlocks everything by itself, and ${Edition.FULL_NAME} offers to bring over your saves " +
+                    "and save states. Bought it before? Google Play lets you install it again at no cost.",
                 style = MaterialTheme.typography.bodySmall, color = Den.TEXT_DIM,
             )
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onGet, modifier = Modifier.weight(1f).focusRequester(focus)) {
+        // Side by side when they fit; at large text sizes "Not now" wraps under the main button.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Button(onClick = onGet, modifier = Modifier.widthIn(min = 220.dp).focusRequester(focus)) {
                 Text(if (fullInstalled) "Open ${Edition.FULL_NAME}" else "Get ${Edition.FULL_NAME} on Google Play")
             }
             TextButton(onClick = onNotNow) { Text("Not now") }

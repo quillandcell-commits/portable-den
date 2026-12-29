@@ -288,7 +288,7 @@ fun SettingsScreen(vm: LibraryViewModel, onLicenses: () -> Unit, onBack: () -> U
                 }
                 if (!Edition.isLite && remember { Edition.liteInstalled(context) }) {
                     Text("From ${Edition.LITE_NAME}", style = MaterialTheme.typography.titleSmall)
-                    Text("Copies Lite's saves, save states, settings and favourites here. Saves with the same name are replaced.",
+                    Text("Copies Lite's saves and save states here. Where both have the same save, the newer one is kept.",
                         style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { vm.importFromLite() }) { Text("Copy from ${Edition.LITE_NAME}") }
                 }
