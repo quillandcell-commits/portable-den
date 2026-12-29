@@ -855,9 +855,10 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
 
     /** Goes back to the moment just before the last state load. */
     override fun undoLoad() {
-        if (!undoAvailable) return
         undoBanner = false
         undoJob?.cancel()
+        if (lockedNow()) { undoAvailable = false; refreshMenuModel(); return } // a full-edition feature
+        if (!undoAvailable) return
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) { NativeBridge.loadState(undoFile.absolutePath) }
             undoAvailable = false
@@ -939,6 +940,9 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         remapping = false
         captureJob?.cancel() // a button capture that was waiting ends here; nothing it hears is saved
         capturing = null
+        undoJob?.cancel() // and so does an "Undo load" offer
+        undoBanner = false
+        undoAvailable = false
         pads.keys.drop(1).forEach { pads.remove(it) } // Lite: one controller
         pads.values.forEach { it.deviceProfile = it.deviceProfile.withButtonsFrom(GamepadProfile()) }
         refreshPadProfiles()
