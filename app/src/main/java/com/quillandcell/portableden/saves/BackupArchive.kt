@@ -378,7 +378,7 @@ object BackupArchive {
      * halfway through is simply finished at the next start. Only paths inside the app's own save
      * folders and this restore's own work folder are ever touched. True if everything went back.
      */
-    private fun rollBack(work: File, root: File, atStartup: Boolean = false): Boolean = runCatching {
+    private fun rollBack(work: File, root: File): Boolean = runCatching {
         val journal = File(work, JOURNAL)
         val recs = records(journal)
         val oldEntries = File(work, "old").listFiles()?.map { it.canonicalPath }.orEmpty()
@@ -394,16 +394,6 @@ object BackupArchive {
         if (!oldEntries.all { e -> steps.any { it.second?.canonicalPath == e } }) return@runCatching false
         // At start-up: a save written after this restore began (the player kept playing after an undo
         // that couldn't finish) is never overwritten. Such a restore is kept for the player instead.
-        if (atStartup) {
-            // The log's last write is when the restore (or its undo) stopped. A file in a live save
-            // folder changed after that was saved by the player since: keep, don't roll back over it.
-            val stoppedAt = journal.lastModified()
-            val playedSince = steps.any { (live, aside) ->
-                aside != null && aside.exists() && live.exists() &&
-                    live.walkTopDown().filter { it.isFile }.any { it.lastModified() > stoppedAt + 2_000 }
-            }
-            if (playedSince) return@runCatching false
-        }
         if (recs.lastOrNull()?.get(0) != ROLLBACK) record(journal, ROLLBACK)
         val oldDir = File(work, "old").canonicalPath + File.separator
         val allowed = ROOTS.map { File(root, it).canonicalPath + File.separator }
@@ -450,16 +440,33 @@ object BackupArchive {
      * app closed or the phone turned off halfway), putting the player's original saves back.
      */
     fun recover(filesDir: File) = exclusive(filesDir) {
-        val root = filesDir.canonicalFile
         filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("restore-") }?.forEach { work ->
             val recs = runCatching { records(File(work, JOURNAL)) }.getOrNull()
-            when {
-                recs == null -> keep(work) // the log can't even be read: set aside, never replayed
-                recs.any { it[0] == ABANDON } -> keep(work) // given up on before: never replayed
-                recs.lastOrNull()?.get(0) == DONE -> work.deleteRecursively() // committed
-                rollBack(work, root, atStartup = true) -> work.deleteRecursively() // undone
-                else -> keep(work) // never retried: originals kept, nothing later gets overwritten
-            }
+            if (recs?.lastOrNull()?.get(0) == DONE) { work.deleteRecursively(); return@forEach } // committed
+            if (putBackOnlyIntoEmptyPlaces(work, filesDir.canonicalFile, recs)) work.deleteRecursively() else keep(work)
         }
+    }
+
+    /**
+     * Start-up recovery never deletes or overwrites anything: by now the player may have saved again,
+     * and nothing can tell a restored file from a new save for certain. An original goes back only
+     * where its place is empty; everything else stays as it is, and originals that couldn't go back
+     * stay in the kept folder. True if nothing was left over (every original is back in place).
+     */
+    private fun putBackOnlyIntoEmptyPlaces(work: File, root: File, recs: List<List<String>>?): Boolean {
+        val old = File(work, "old")
+        val leftovers = { old.listFiles()?.isNotEmpty() == true }
+        if (recs == null) return !leftovers() // unreadable log: touch nothing
+        val allowed = ROOTS.map { File(root, it).canonicalPath + File.separator }
+        val oldDir = old.canonicalPath + File.separator
+        for (r in recs.filter { it[0] == "STEP" && it.size == 3 && it[2] != "-" }.asReversed()) {
+            val live = dec(r[1])?.let(::File) ?: continue
+            val aside = dec(r[2])?.let(::File) ?: continue
+            if (allowed.none { live.canonicalPath.startsWith(it) } || !aside.canonicalPath.startsWith(oldDir)) continue
+            if (!aside.exists() || live.exists()) continue
+            live.parentFile?.mkdirs()
+            if (aside.renameTo(live)) { live.parentFile?.let { syncDir(it) }; syncDir(old) }
+        }
+        return !leftovers()
     }
 }

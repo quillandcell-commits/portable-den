@@ -138,11 +138,10 @@ class SavesTest {
         BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", BackupArchive.enc(File(b, "system").canonicalPath), "-")
         BackupArchive.recover(b)
         assertEquals("keep", File(b, "system/important.txt").readText())
-        assertTrue(File(b, "kept-3").exists()) // set aside for the player, never replayed
         BackupArchive.recover(b); assertEquals("keep", File(b, "system/important.txt").readText())
     }
 
-    @Test fun aRollBackRecordAfterDoneMeansUndo() {
+    @Test fun startUpNeverOverwritesWhatIsInPlaceAfterDoneThenRollback() {
         val b = phone("p3")
         put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "new-in-place")
         val work = File(b, "restore-4").apply { mkdirs() }
@@ -151,7 +150,20 @@ class SavesTest {
         val j = File(work, BackupArchive.JOURNAL)
         BackupArchive.record(j, "STEP", BackupArchive.enc(live.path), BackupArchive.enc(aside.path)); BackupArchive.record(j, BackupArchive.DONE); BackupArchive.record(j, "ROLLBACK")
         BackupArchive.recover(b)
-        assertEquals("original", File(live, "DATA.BIN").readText()); assertFalse(work.exists())
+        // Something is in place, so it stays; the original waits in the kept folder.
+        assertEquals("new-in-place", File(live, "DATA.BIN").readText())
+        assertEquals("original", File(b, "kept-4/old/0/DATA.BIN").readText())
+    }
+
+    @Test fun aSaveMadeWhereTheRestoreFoundNothingIsNeverDeleted() {
+        val b = phone("t11")
+        val work = File(b, "restore-12").apply { mkdirs() }
+        val live = File(b, "saves/PSP/SAVEDATA/NEW").canonicalFile
+        // The step put a new folder where there was none ("-"), then the restore was interrupted.
+        BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", BackupArchive.enc(live.path), "-")
+        put(b, "saves/PSP/SAVEDATA/NEW/DATA.BIN", "player-save") // the player saved there afterwards
+        BackupArchive.recover(b)
+        assertEquals("player-save", File(live, "DATA.BIN").readText())
     }
 
     @Test fun aLogThatCantBeReadIsKeptNotReplayed() {
