@@ -77,7 +77,9 @@ object Edition {
                 if (runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
             }
         }
-        val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$FULL_PACKAGE")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Google Play itself (not whichever store answers market:// first), else its web page.
+        val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$FULL_PACKAGE"))
+            .setPackage("com.android.vending").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             context.startActivity(market)
         } catch (_: ActivityNotFoundException) {

@@ -523,9 +523,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun writeBackup(target: Uri): BackupArchive.Summary = backupLock.withLock {
         val titles = db.games().observeLibraryOnce().associate { it.saveKey to it.displayTitle }
-        BackupArchive.writeSafely(files, File(getApplication<Application>().cacheDir, "backup.zip"), titles, backupConfig()) {
-            resolver.openOutputStream(target, "wt") ?: error("Can't write there")
-        }
+        BackupArchive.writeSafely(files, File(getApplication<Application>().cacheDir, "backup.zip"), titles, backupConfig(),
+            target = { resolver.openOutputStream(target, "wt") ?: error("Can't write there") },
+            readBack = { resolver.openInputStream(target) })
     }
 
     /** Writes all game saves + save states into one .zip the player chose (SAF). */
@@ -541,8 +541,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /** Restores a backup made by [exportBackup]. Same-named saves are replaced. */
     fun importBackup(source: Uri) = viewModelScope.launch(Dispatchers.IO) {
         val msg = runCatching {
-            val input = resolver.openInputStream(source) ?: error("Can't open that file")
-            val summary = input.use { BackupArchive.restore(it, getApplication<Application>().filesDir) }
+            // One restore or backup at a time (a second one would race on the same files).
+            val summary = backupLock.withLock {
+                val input = resolver.openInputStream(source) ?: error("Can't open that file")
+                input.use { BackupArchive.restore(it, getApplication<Application>().filesDir) }
+            }
             val withConfig = applyBackupConfig(summary.config)
             "Restored ${summary.files} save file${if (summary.files == 1) "" else "s"}" +
                 if (withConfig) " plus settings and button layouts" else ""

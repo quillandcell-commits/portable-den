@@ -35,15 +35,66 @@ class SavesTest {
     @Test fun backupRoundTripAndAFailureNeverTouchesTheOldBackup() {
         val a = phone("c"); val b = phone("d"); val target = tmp.newFile("backup.zip"); val temp = File(tmp.root, "cache/backup.zip")
         put(a, "states/KEY/slot1.state", "state"); put(a, "covers/7-1.jpg", "picture"); put(a, "saves/PSP/SAVEDATA/X/y", "save"); put(a, "covers/half.jpg.part", "no")
-        val s = BackupArchive.writeSafely(a, temp, emptyMap(), mapOf("games.json" to "{}")) { target.outputStream() }
+        val s = BackupArchive.writeSafely(a, temp, emptyMap(), mapOf("games.json" to "{}"), target = { target.outputStream() }, readBack = { target.inputStream() })
         assertEquals(3, s.files); assertFalse(temp.exists())
         val before = target.readBytes()
         // A disk that fills up while the backup is made: the target must not even be opened.
         val blocked = File(tmp.newFile("notafolder"), "backup.zip")
-        assertThrows(IOException::class.java) { BackupArchive.writeSafely(a, blocked, emptyMap(), emptyMap()) { fail("opened"); target.outputStream() } }
+        assertThrows(IOException::class.java) { BackupArchive.writeSafely(a, blocked, emptyMap(), emptyMap(), target = { fail("opened"); target.outputStream() }, readBack = { target.inputStream() }) }
         assertArrayEquals(before, target.readBytes())
         val r = target.inputStream().use { BackupArchive.restore(it, b) }
         assertEquals(3, r.files); assertEquals("{}", r.config["games.json"]); assertEquals("picture", File(b, "covers/7-1.jpg").readText())
+    }
+
+    @Test fun aWriteThatDropsOutIsRetriedThenReported() {
+        val a = phone("w"); put(a, "saves/PSP/SAVEDATA/X/y", "save")
+        val target = tmp.newFile("cloud.zip"); var tries = 0
+        // First copy is cut short (cloud folder dropped out), the second arrives whole.
+        val s = BackupArchive.writeSafely(a, File(tmp.root, "cache2/b.zip"), emptyMap(), emptyMap(),
+            target = { tries++; if (tries == 1) object : java.io.OutputStream() {
+                val real = target.outputStream(); var n = 0
+                override fun write(b: Int) { if (n++ < 20) real.write(b) else { real.close(); throw IOException("gone") } }
+                override fun close() = real.close()
+            } else target.outputStream() },
+            readBack = { target.inputStream() })
+        assertEquals(2, tries); assertEquals(1, s.files)
+        // Never arrives whole: an error, not a silent "done".
+        assertThrows(IllegalStateException::class.java) {
+            BackupArchive.writeSafely(a, File(tmp.root, "cache3/b.zip"), emptyMap(), emptyMap(),
+                target = { java.io.ByteArrayOutputStream() }, readBack = { "nope".byteInputStream() })
+        }
+    }
+
+    @Test fun aCutShortBackupChangesNothing() {
+        val a = phone("t1"); val b = phone("t2")
+        put(a, "saves/PSP/SAVEDATA/GAME1/DATA.BIN", "new1"); put(a, "saves/PSP/SAVEDATA/GAME2/DATA.BIN", "new2")
+        val full = tmp.newFile("full.zip")
+        BackupArchive.writeSafely(a, File(tmp.root, "cache4/b.zip"), emptyMap(), emptyMap(), target = { full.outputStream() }, readBack = { full.inputStream() })
+        put(b, "saves/PSP/SAVEDATA/GAME1/DATA.BIN", "old1")
+        val bytes = full.readBytes()
+        assertThrows(IllegalStateException::class.java) { BackupArchive.restore(bytes.copyOf(bytes.size - 30).inputStream(), b) }
+        assertEquals("old1", File(b, "saves/PSP/SAVEDATA/GAME1/DATA.BIN").readText())
+        assertFalse(File(b, "saves/PSP/SAVEDATA/GAME2/DATA.BIN").exists())
+        assertTrue(b.listFiles()!!.none { it.name.startsWith("restore-") })
+    }
+
+    @Test fun keepNewerReplacesASaveFolderAsOneUnit() {
+        val lite = phone("k1"); val full = phone("k2")
+        put(lite, "saves/PSP/SAVEDATA/G/DATA.BIN", "lite-data"); put(lite, "saves/PSP/SAVEDATA/G/PARAM.SFO", "lite-param")
+        File(lite, "saves/PSP/SAVEDATA/G").listFiles()!!.forEach { it.setLastModified(2_000_000_000_000) }
+        put(full, "saves/PSP/SAVEDATA/G/DATA.BIN", "full-data"); put(full, "saves/PSP/SAVEDATA/G/OLDEXTRA.BIN", "x")
+        File(full, "saves/PSP/SAVEDATA/G").listFiles()!!.forEach { it.setLastModified(1_000_000_000_000) }
+        val z = tmp.newFile("lite.zip")
+        BackupArchive.writeSafely(lite, File(tmp.root, "cache5/b.zip"), emptyMap(), emptyMap(), target = { z.outputStream() }, readBack = { z.inputStream() })
+        z.inputStream().use { BackupArchive.restore(it, full, keepNewer = true) }
+        val dir = File(full, "saves/PSP/SAVEDATA/G")
+        assertEquals("lite-data", File(dir, "DATA.BIN").readText()); assertEquals("lite-param", File(dir, "PARAM.SFO").readText())
+        assertFalse(File(dir, "OLDEXTRA.BIN").exists()) // never a mix of two saves
+        // And an older copy never replaces a newer one.
+        dir.listFiles()!!.forEach { it.setLastModified(2_100_000_000_000); it.writeText("newest") }
+        File(dir, "DATA.BIN").setLastModified(2_100_000_000_000)
+        z.inputStream().use { BackupArchive.restore(it, full, keepNewer = true) }
+        assertEquals("newest", File(dir, "DATA.BIN").readText())
     }
 
     @Test fun aBrokenTexturePackLeavesNothingBehind() {

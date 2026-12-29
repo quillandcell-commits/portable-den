@@ -25,7 +25,7 @@ android {
         minSdk = 26
         targetSdk = 36
         // Bump versionCode by 1 for every upload to Play; versionName is what players see.
-        versionCode = 7
+        versionCode = 9
         versionName = "1.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // SHA-256 of the certificates the other edition may be signed with (Play app signing keys,
@@ -71,9 +71,6 @@ android {
         create("lite") {
             dimension = "edition"
             applicationIdSuffix = ".lite"
-            // Lite's 1.2.2 needed a second upload (More from the Den order). Remove this line at the
-            // next release and bump the shared versionCode above to 9 for both editions.
-            versionCode = 8
             buildConfigField("boolean", "LITE", "true")
             signingConfig = signingConfigs.getByName("lite").takeIf { it.storeFile?.isFile == true }
         }
@@ -119,8 +116,7 @@ room {
 
 dependencies {
     implementation(project(":emubridge"))
-    // In-app review prompt: the full edition only. Lite ships no Google Play Core library (data/ReviewPrompt.kt is a stub there).
-    "fullImplementation"("com.google.android.play:review:2.0.2")
+    // No Google Play Core / review library in either edition: it is closed source and the app is GPL.
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

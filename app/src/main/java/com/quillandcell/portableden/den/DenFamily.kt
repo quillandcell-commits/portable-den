@@ -115,7 +115,7 @@ object DenFamily {
             }
         }
         val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${app.packageName}"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .setPackage("com.android.vending").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             context.startActivity(market)
         } catch (e: ActivityNotFoundException) {

@@ -4,7 +4,6 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
@@ -99,98 +98,160 @@ object BackupArchive {
     }
 
     /**
-     * Writes the whole backup to [temp] first and checks it, and only then hands it to [target], so a
-     * full disk or a closed app can never ruin the backup that is already there.
+     * Writes the whole backup to [temp] first and checks it, then copies it to [target] and reads the
+     * copy back to make sure every byte arrived. If the copy came out wrong (the cloud folder dropped
+     * out halfway), it is written once more from the checked file before giving up with an error.
      */
     fun writeSafely(
-        filesDir: File, temp: File, titles: Map<String, String>, config: Map<String, String>, target: () -> OutputStream,
+        filesDir: File, temp: File, titles: Map<String, String>, config: Map<String, String>,
+        target: () -> OutputStream, readBack: () -> InputStream?,
     ): Summary = try {
         temp.parentFile?.mkdirs()
         val summary = temp.outputStream().use { write(filesDir, it, titles, config) }
         val entries = java.util.zip.ZipFile(temp).use { it.size() }
         check(entries >= summary.files + 1) { "the backup came out incomplete" }
-        target().use { out -> temp.inputStream().use { it.copyTo(out, 256 * 1024) } }
+        val want = digest(temp.inputStream())
+        var ok = false
+        for (attempt in 1..2) {
+            runCatching { target().use { out -> temp.inputStream().use { it.copyTo(out, 256 * 1024) } } }
+            ok = runCatching { readBack()?.let { digest(it) } == want }.getOrDefault(false)
+            if (ok) break
+        }
+        check(ok) { "the backup file couldn't be written completely. Your saves are still safe on this phone" }
         summary
     } finally {
         temp.delete()
     }
 
-    /** Largest single file and largest total a restore accepts (save states are tens of MB). */
+    private fun digest(input: InputStream): String = input.use { s ->
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(256 * 1024)
+        while (true) { val n = s.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+        md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Largest single file, largest total and most entries a restore accepts (save states are tens of MB). */
     private const val MAX_ENTRY_BYTES = 1L shl 30
     private const val MAX_TOTAL_BYTES = 8L shl 30
+    private const val MAX_ENTRIES = 200_000
+
+    /** Files that belong together and are replaced as one: a game's save folder, or a state with its picture. */
+    private fun groupOf(root: String, rel: String): String = when (root) {
+        "saves" -> "saves/" + rel.split('/').take(3).joinToString("/") // saves/PSP/SAVEDATA/<save folder>
+        "states" -> "states/" + rel.substringBeforeLast('.')
+        else -> "$root/$rel"
+    }
 
     /**
      * Restores a backup into [filesDir]. Only "saves/", "states/" and "covers/" entries are accepted and
      * path traversal ("../") is rejected, so a crafted zip can't write anywhere else.
      *
-     * Everything is unpacked to a staging folder first and checked; only then are files moved into
-     * place, so a broken or truncated zip changes nothing. [keepNewer]: a file that already exists and
-     * is at least as new as the one in the zip is kept (used when Portable Den brings over Lite's saves).
+     * All or nothing: the zip is first copied in whole and opened by its table of contents (a file cut
+     * short is refused), every entry is unpacked to a private folder and checked, and only then are files
+     * put in place. A game's save folder (or a state and its picture) is replaced as one unit, and if
+     * anything fails while putting files in place, every change is undone.
+     * [keepNewer]: a save folder or state that already exists and is at least as new as the one in the
+     * zip is kept (used when Portable Den brings over Lite's saves).
      */
     fun restore(input: InputStream, filesDir: File, keepNewer: Boolean = false): Summary {
         val canonicalRoot = filesDir.canonicalFile
         val config = mutableMapOf<String, String>()
-        val staging = File(filesDir, "restore-staging").apply { deleteRecursively(); mkdirs() }
-        data class Staged(val file: File, val target: File, val time: Long)
+        val work = File(filesDir, "restore-${System.nanoTime()}").apply { mkdirs() }
+        class Staged(val file: File, val target: File, val time: Long, val root: String, val group: String)
         val staged = mutableListOf<Staged>()
         try {
-            var total = 0L
-            ZipInputStream(input.buffered()).use { zip ->
-                // Our backups always start with the manifest: check before touching any file.
-                require(zip.nextEntry?.name == MANIFEST) { "This file isn't a Portable Den backup." }
-                while (true) {
-                    val e = zip.nextEntry ?: break
-                    if (e.isDirectory) continue
-                    // Config is handed back as text, never written to disk; exact names only.
+            // 1. The whole file, so a download that stopped early can't pass for a smaller backup.
+            val zipFile = File(work, "in.zip")
+            zipFile.outputStream().use { out ->
+                val buf = ByteArray(256 * 1024); var total = 0L
+                input.buffered().use { inp ->
+                    while (true) {
+                        val n = inp.read(buf); if (n < 0) break
+                        total += n
+                        require(total <= MAX_TOTAL_BYTES) { "This backup is too large to restore." }
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            // 2. Unpack and check everything; nothing in place yet.
+            val zip = try { java.util.zip.ZipFile(zipFile) } catch (e: java.util.zip.ZipException) {
+                throw IllegalStateException("This backup file is incomplete or damaged. Nothing was changed.")
+            }
+            zip.use { z ->
+                require(z.getEntry(MANIFEST) != null) { "This file isn't a Portable Den backup." }
+                require(z.size() <= MAX_ENTRIES) { "This backup has too many files to restore." }
+                var total = 0L
+                for (e in z.entries()) {
+                    if (e.isDirectory || e.name == MANIFEST) continue
                     if (e.name.startsWith("config/")) {
                         val name = e.name.removePrefix("config/")
-                        if (name in CONFIG_FILES) {
-                            readCapped(zip, CONFIG_MAX_BYTES)?.let { config[name] = String(it) }
-                        }
+                        if (name in CONFIG_FILES) z.getInputStream(e).use { readCapped(it, CONFIG_MAX_BYTES) }?.let { config[name] = String(it) }
                         continue
                     }
                     val target = File(filesDir, e.name).canonicalFile
-                    // Resolve first, then check: the real location must be inside one of the roots
-                    // ("saves/../system/x" resolves to system/ and is skipped), and be a file type we'd
-                    // have written ourselves.
-                    val root = ROOTS.firstOrNull {
-                        target.path.startsWith(File(canonicalRoot, it).path + File.separator)
-                    } ?: continue
-                    if (!belongs(root, target.relativeTo(File(canonicalRoot, root)).invariantSeparatorsPath)) continue
-                    val tmp = File(staging, "${staged.size}.part")
+                    val root = ROOTS.firstOrNull { target.path.startsWith(File(canonicalRoot, it).path + File.separator) } ?: continue
+                    val rel = target.relativeTo(File(canonicalRoot, root)).invariantSeparatorsPath
+                    if (!belongs(root, rel)) continue
+                    val tmp = File(work, "${staged.size}.part")
                     var size = 0L
-                    tmp.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = zip.read(buf)
-                            if (n < 0) break
-                            size += n; total += n
-                            require(size <= MAX_ENTRY_BYTES && total <= MAX_TOTAL_BYTES) { "This backup is too large to restore." }
-                            out.write(buf, 0, n)
+                    z.getInputStream(e).use { inp ->
+                        tmp.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = inp.read(buf); if (n < 0) break
+                                size += n; total += n
+                                require(size <= MAX_ENTRY_BYTES && total <= MAX_TOTAL_BYTES) { "This backup is too large to restore." }
+                                out.write(buf, 0, n)
+                            }
                         }
                     }
-                    staged += Staged(tmp, target, e.time)
+                    staged += Staged(tmp, target, e.time, root, groupOf(root, rel))
                 }
             }
-            // The whole zip read cleanly: now put the files in place.
+            zipFile.delete()
+            // 3. Put each group in place; on any failure, undo everything.
+            val old = File(work, "old").apply { mkdirs() }
+            val movedAside = mutableListOf<Pair<File, File>>() // original place -> where it waits
+            val placed = mutableListOf<File>()
             var count = 0
             var bytes = 0L
-            for (s in staged) {
-                if (keepNewer && s.target.isFile && s.time > 0 && s.target.lastModified() >= s.time) continue
-                s.target.parentFile?.mkdirs()
-                val len = s.file.length()
-                val moved = s.file.renameTo(s.target) || run {
-                    // Different volume or a file in the way: copy, and only then count it.
-                    runCatching { s.file.copyTo(s.target, overwrite = true); s.file.delete(); true }.getOrDefault(false)
+            try {
+                for ((group, files) in staged.groupBy { it.group }.toSortedMap()) {
+                    val unitDir = if (files.first().root == "saves") File(canonicalRoot, group) else null
+                    val existing: List<File> = unitDir?.let { d -> if (d.isDirectory) listOf(d) else emptyList() }
+                        ?: files.map { it.target }.filter { it.exists() } +
+                            // a state's picture (or the state) already there with the same base name
+                            files.first().target.let { t -> t.parentFile?.listFiles { f -> f.nameWithoutExtension == t.nameWithoutExtension && f.isFile }?.toList() ?: emptyList() }
+                    val existingUnique = existing.distinct()
+                    if (keepNewer && existingUnique.isNotEmpty()) {
+                        val theirs = files.maxOf { it.time }
+                        val ours = existingUnique.flatMap { f -> if (f.isDirectory) f.walkTopDown().filter { it.isFile }.toList() else listOf(f) }
+                            .maxOfOrNull { it.lastModified() } ?: 0L
+                        if (theirs <= 0 || ours >= theirs) continue
+                    }
+                    for (f in existingUnique) {
+                        val aside = File(old, "${movedAside.size}")
+                        check(f.renameTo(aside)) { "couldn't make room for ${f.name}" }
+                        movedAside += f to aside
+                    }
+                    for (s in files) {
+                        s.target.parentFile?.mkdirs()
+                        val len = s.file.length()
+                        check(s.file.renameTo(s.target)) { "couldn't put ${s.target.name} in place" }
+                        placed += s.target
+                        if (s.time > 0) s.target.setLastModified(s.time)
+                        count++
+                        bytes += len
+                    }
                 }
-                if (!moved) continue
-                if (s.time > 0) s.target.setLastModified(s.time)
-                count++
-                bytes += len
+            } catch (t: Throwable) {
+                placed.asReversed().forEach { it.delete() }
+                movedAside.asReversed().forEach { (orig, aside) -> orig.parentFile?.mkdirs(); aside.renameTo(orig) }
+                throw IllegalStateException("Restoring stopped partway, so nothing was changed (${t.message}).")
             }
             return Summary(count, bytes, config)
         } finally {
-            staging.deleteRecursively()
+            work.deleteRecursively()
         }
     }
 }

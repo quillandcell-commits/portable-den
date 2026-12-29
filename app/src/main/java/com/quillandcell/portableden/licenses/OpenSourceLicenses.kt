@@ -13,7 +13,9 @@ object OpenSourceLicenses {
     const val CORE_TAG = "v2.0.1"
 
     /** Releases are tagged v<versionName> in [SOURCE_REPOSITORY]. */
-    fun sourceForVersion(versionName: String) = "$SOURCE_REPOSITORY/tree/v$versionName"
+    /** The exact source of this build: Lite builds are tagged lite-<version>, the full edition v<version>. */
+    fun sourceForVersion(versionName: String) =
+        "$SOURCE_REPOSITORY/tree/" + (if (com.quillandcell.portableden.BuildConfig.LITE) "lite-" else "v") + versionName
 
     data class Component(
         val name: String,

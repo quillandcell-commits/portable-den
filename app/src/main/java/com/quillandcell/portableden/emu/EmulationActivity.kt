@@ -544,9 +544,10 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         val wasLocked = locked
         Edition.refresh(this)
         if (wasLocked && !locked) unlockedNow()
-        // Portable Den was removed during a game: restart it (from the Auto slot, nothing is lost) so
-        // HD, cheats, fast-forward, this game's settings and its buttons are all switched off cleanly.
-        if (!wasLocked && locked && gameLoaded) { ffSpeed = 1; NativeBridge.setFastForward(1); restartToApply() }
+        // Portable Den was removed (or disabled) during a game: switch the full-edition features off
+        // right here, without ending the game. Settings that only take effect on a restart wait for the
+        // next time the game is opened.
+        if (!wasLocked && locked && gameLoaded) relockedNow()
         resumed = true
         updateRunning()
     }
@@ -891,6 +892,29 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     /** Portable Den was just installed: this game's own settings, buttons and cheats apply now. */
+    /** Lite again (Portable Den went away): back to Lite's rules while the game keeps running. */
+    private fun relockedNow() {
+        ffSpeed = 1
+        NativeBridge.setFastForward(1)
+        stopRewind()
+        NativeBridge.setRewind(0)
+        gameSettings = null
+        gameButtons = null
+        cheats = emptyList()
+        cheatsOpen = false
+        gameSettingsOpen = false
+        remapping = false
+        pads.keys.drop(1).forEach { pads.remove(it) } // Lite: one controller
+        pads.values.forEach { it.deviceProfile = it.deviceProfile.withButtonsFrom(GamepadProfile()) }
+        refreshPadProfiles()
+        preset = settings.defaultPreset
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { runCatching { applyCheats() } }
+            applyGameSettings()
+            refreshMenuModel()
+        }
+    }
+
     private fun unlockedNow() {
         val g = game ?: return
         lifecycleScope.launch {
@@ -1146,15 +1170,23 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         val g = game ?: return
         if (restarting) return
         restarting = true
-        menuOpen = false
-        updateRunning()
-        phase = Phase.Loading
+        NativeBridge.setPaused(true)
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
+            val saved = withContext(Dispatchers.IO) {
                 // Let the DB write from saveGameSettings land before the new process reads it.
                 (application as PortableDenApp).database.gameSettings().upsert(gameSettings ?: GameSettings(g.id))
-                if (saveStates.save(g, SaveSlots.AUTO)) saveStates.record(g, SaveSlots.AUTO)
+                runCatching { saveStates.save(g, SaveSlots.AUTO) }.getOrDefault(false)
+                    .also { if (it) saveStates.record(g, SaveSlots.AUTO) }
             }
+            if (!saved) {
+                // Never end a game whose progress couldn't be saved: the change waits for the next start.
+                restarting = false
+                updateRunning()
+                showToast("Couldn't save your progress, so the game wasn't restarted. The change applies next time you open it.")
+                return@launch
+            }
+            menuOpen = false
+            phase = Phase.Loading
             startActivity(RestartActivity.intent(this@EmulationActivity, g.id))
             finish()
         }
