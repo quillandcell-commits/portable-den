@@ -90,6 +90,11 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
     var gameSettingsOpen by remember { mutableStateOf(false) }
     val allGamesOpacity by produceState(55) { value = vm.allGamesOpacity() }
     var findingCover by remember { mutableStateOf(false) }
+    // Lite: settings for one game, cheats and texture packs are full-edition (shown with a lock).
+    val unlocked by com.quillandcell.portableden.edition.Edition.unlocked.collectAsState()
+    val lock = com.quillandcell.portableden.edition.Edition.isLite && !unlocked
+    var upgrade by remember { mutableStateOf(false) }
+    if (upgrade) com.quillandcell.portableden.edition.UpgradeDialog(onDismiss = { upgrade = false })
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let { vm.setCover(game, it) }
     }
@@ -97,7 +102,7 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         // Light status icons on our dark sheet, even when the phone is in light mode.
         properties = ModalBottomSheetProperties(isAppearanceLightStatusBars = false, isAppearanceLightNavigationBars = false)) {
-        if (gameSettingsOpen) {
+        if (gameSettingsOpen && !lock) {
             GameSettingsPanel(
                 gameTitle = game.displayTitle,
                 prefs = GamePrefs(app.allGames(), settings),
@@ -148,12 +153,15 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
             }
 
             Section("Settings and cover", null) {
-                val own = GamePrefs(app.allGames(), settings).ownCount()
+                val own = if (lock) 0 else GamePrefs(app.allGames(), settings).ownCount()
                 Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Den.SURFACE)
-                        .clickable { gameSettingsOpen = true }.padding(horizontal = 14.dp, vertical = 10.dp),
+                        .clickable { if (lock) upgrade = true else gameSettingsOpen = true }.padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    Text("⚙  Game settings…", style = MaterialTheme.typography.bodyLarge)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("⚙  Game settings…", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        if (lock) com.quillandcell.portableden.edition.LockIcon()
+                    }
                     Text(
                         if (own > 0) "$own setting${if (own == 1) "" else "s"} just for this game"
                         else "Orientation, picture, speed and controls just for this game",
@@ -172,7 +180,8 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
 
             Section("Advanced", "Emulator settings for this game only. Graphics, resolution and the screen are in Game settings.") {
                 val preset = settings?.graphicsPreset ?: appDefault
-                CoreSettingsList(CoreSettings.decode(settings?.coreOptions), preset.coreOptions() + app.coreDefaults) { k, v -> vm.setCoreOption(game.id, k, v) }
+                if (lock) com.quillandcell.portableden.edition.LockedButton("Emulator settings for this game…", { upgrade = true })
+                else CoreSettingsList(CoreSettings.decode(settings?.coreOptions), preset.coreOptions() + app.coreDefaults) { k, v -> vm.setCoreOption(game.id, k, v) }
             }
 
             if (game.gameCode.isNotBlank()) {
@@ -180,10 +189,12 @@ fun GameDetailSheet(item: GameWithSettings, vm: LibraryViewModel, onPlay: () -> 
                     TextButton(onClick = { saveExporter.launchSafely("${game.gameCode} saves.zip", context) }) { Text("Export this game's saves…") }
                 }
                 Section("Cheats", "Import a cheat file you have (cheat.db, or an .ini for this game). Cheats start switched off.") {
-                    TextButton(onClick = { cheatPicker.launchSafely(arrayOf("*/*"), context) }) { Text("Import cheat file…") }
+                    if (lock) com.quillandcell.portableden.edition.LockedButton("Import cheat file…", { upgrade = true })
+                    else TextButton(onClick = { cheatPicker.launchSafely(arrayOf("*/*"), context) }) { Text("Import cheat file…") }
                 }
                 Section("Texture pack", "Replaces this game's textures with pictures from a pack you have.") {
-                    Chips {
+                    if (lock) com.quillandcell.portableden.edition.LockedButton("Import a texture pack…", { upgrade = true })
+                    else Chips {
                         TextButton(onClick = { texturePicker.launchSafely(arrayOf("*/*"), context) }) { Text("Import .zip or .7z…") }
                         TextButton(onClick = { textureFolder.launchSafely(null, context) }) { Text("Import folder…") }
                     }

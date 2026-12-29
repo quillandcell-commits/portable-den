@@ -111,6 +111,9 @@ object CoreSettings {
     )
 
     val UPSCALE_CHOICES = 1..6
+
+    /** Advanced settings that are HD features, so part of the full edition (texture upscaling). */
+    val LOCKED_KEYS = setOf("ppsspp_texture_scaling_level", "ppsspp_texture_scaling_type", "ppsspp_texture_deposterize")
     fun resolution(factor: Int): String = factor.coerceIn(UPSCALE_CHOICES).let { "${480 * it}x${272 * it}" }
 
     fun restartNeeded(running: Map<String, String>, wanted: Map<String, String>): Boolean =

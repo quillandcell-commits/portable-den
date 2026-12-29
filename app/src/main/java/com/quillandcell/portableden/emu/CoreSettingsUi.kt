@@ -24,7 +24,12 @@ import androidx.compose.ui.unit.dp
  * where picking the default simply clears the choice).
  */
 @Composable
-fun CoreSettingsList(values: Map<String, String>, inherited: Map<String, String>?, onChange: (key: String, value: String?) -> Unit) {
+fun CoreSettingsList(
+    values: Map<String, String>, inherited: Map<String, String>?,
+    /** Lite: settings that are full-edition (texture upscaling). Their other choices show a lock. */
+    locked: Set<String> = emptySet(), onLocked: () -> Unit = {},
+    onChange: (key: String, value: String?) -> Unit,
+) {
     var open by remember { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((group, settings) in CoreSettings.ALL.groupBy { it.group }) {
@@ -42,6 +47,7 @@ fun CoreSettingsList(values: Map<String, String>, inherited: Map<String, String>
                             label = { Text("Default (${s.labelOf(inherited[s.key] ?: s.default)})") })
                     }
                     for ((value, label) in s.choices) {
+                        if (s.key in locked && value != s.default) { com.quillandcell.portableden.edition.LockedChip(label, onLocked); continue }
                         val selected = if (inherited != null) values[s.key] == value else (values[s.key] ?: s.default) == value
                         FilterChip(selected = selected, label = { Text(label) },
                             onClick = { onChange(s.key, if (inherited == null && value == s.default) null else value) })

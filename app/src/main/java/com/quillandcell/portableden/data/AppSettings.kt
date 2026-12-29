@@ -1,6 +1,7 @@
 package com.quillandcell.portableden.data
 
 import android.content.Context
+import com.quillandcell.portableden.edition.Edition
 import androidx.core.content.edit
 import com.quillandcell.portableden.emu.GraphicsPreset
 import com.quillandcell.portableden.emu.CoreSettings
@@ -49,9 +50,18 @@ class AppSettings(context: Context) {
     // other one, so neither works from (and later writes back) an old copy.
     @Suppress("DEPRECATION")
     private val prefs = context.applicationContext.getSharedPreferences("portableden_settings", Context.MODE_MULTI_PROCESS)
+    private val appContext = context.applicationContext
+
+    /**
+     * Portable Den Lite without the paid app: power features read as off (HD, filters, rewind, tilt,
+     * texture packs, crash recovery, automatic backup). What's stored is kept, so nothing is lost
+     * and it all comes back the moment the app unlocks.
+     */
+    private val locked get() = Edition.locked(appContext)
 
     var defaultPreset: GraphicsPreset
         get() = enumOr(prefs.getString(KEY_PRESET, null), GraphicsPreset.HD)
+            .let { if (locked && it.factor > 1) GraphicsPreset.ORIGINAL else it }
         set(v) = prefs.edit { putString(KEY_PRESET, v.name) }
 
     var touchVisibility: TouchVisibility
@@ -83,12 +93,12 @@ class AppSettings(context: Context) {
 
     /** Advanced settings changed for every game (see CoreSettings). */
     var coreDefaults: Map<String, String>
-        get() = CoreSettings.decode(prefs.getString(KEY_CORE, null))
+        get() = CoreSettings.decode(prefs.getString(KEY_CORE, null)).let { if (locked) it - CoreSettings.LOCKED_KEYS else it }
         set(v) = prefs.edit { putString(KEY_CORE, CoreSettings.encode(v)) }
 
     /** Resolution for every game, or null to follow the graphics choice. */
     var defaultUpscale: Int?
-        get() = prefs.getInt(KEY_UPSCALE, 0).takeIf { it in CoreSettings.UPSCALE_CHOICES }
+        get() = prefs.getInt(KEY_UPSCALE, 0).takeIf { it in CoreSettings.UPSCALE_CHOICES && !locked }
         set(v) = prefs.edit { putInt(KEY_UPSCALE, v ?: 0) }
 
     var scaleMode: ScaleMode
@@ -97,12 +107,12 @@ class AppSettings(context: Context) {
 
     /** Seconds between rewind snapshots, 0 = rewind off (it needs about 200 MB of memory). */
     var rewindSeconds: Int
-        get() = prefs.getInt(KEY_REWIND, 0).let { if (it in REWIND_CHOICES) it else 0 }
+        get() = prefs.getInt(KEY_REWIND, 0).let { if (it in REWIND_CHOICES && !locked) it else 0 }
         set(v) = prefs.edit { putInt(KEY_REWIND, if (v in REWIND_CHOICES) v else 0) }
 
     /** Steer the analog stick by tilting the phone. */
     var tilt: Boolean
-        get() = prefs.getBoolean(KEY_TILT, false)
+        get() = prefs.getBoolean(KEY_TILT, false) && !locked
         set(v) = prefs.edit { putBoolean(KEY_TILT, v) }
 
     /** Tilt needed for full stick, in degrees (smaller = more sensitive). */
@@ -115,12 +125,12 @@ class AppSettings(context: Context) {
         set(v) = prefs.edit { putString(KEY_ORIENTATION, v.name) }
 
     var screenFilter: ScreenFilter
-        get() = enumOr(prefs.getString(KEY_FILTER, null), ScreenFilter.NONE)
+        get() = if (locked) ScreenFilter.NONE else enumOr(prefs.getString(KEY_FILTER, null), ScreenFilter.NONE)
         set(v) = prefs.edit { putString(KEY_FILTER, v.name) }
 
     /** Use imported hi-res texture packs (only matters for games that have one). */
     var hiResTextures: Boolean
-        get() = prefs.getBoolean(KEY_HIRES, true)
+        get() = prefs.getBoolean(KEY_HIRES, true) && !locked
         set(v) = prefs.edit { putBoolean(KEY_HIRES, v) }
 
     /** Box art downloads: null until the player has answered the one-time question. */
@@ -154,7 +164,7 @@ class AppSettings(context: Context) {
 
     /** File the automatic backup is written to (persisted document URI), or null = off. */
     var autoBackupUri: String?
-        get() = prefs.getString(KEY_AUTO_BACKUP, null)
+        get() = prefs.getString(KEY_AUTO_BACKUP, null)?.takeIf { !locked }
         set(v) = prefs.edit { putString(KEY_AUTO_BACKUP, v) }
 
     var lastAutoBackupAt: Long
@@ -166,9 +176,22 @@ class AppSettings(context: Context) {
         get() = prefs.getInt(KEY_VOLUME, 100).coerceIn(0, 100)
         set(v) = prefs.edit { putInt(KEY_VOLUME, v.coerceIn(0, 100)) }
 
+    /** Portable Den: the one-time "bring over your Lite saves" question was answered. */
+    var liteImportAsked: Boolean
+        get() = prefs.getBoolean(KEY_LITE_ASKED, false)
+        set(v) = prefs.edit { putBoolean(KEY_LITE_ASKED, v) }
+
+    /**
+     * Game folders from a backup or from Lite (tree URIs). Access to a folder can't move between apps
+     * or phones, so these only tell the folder picker where to open.
+     */
+    var folderHints: List<String>
+        get() = prefs.getString(KEY_FOLDER_HINTS, null).orEmpty().lines().filter { it.isNotBlank() }
+        set(v) = prefs.edit { if (v.isEmpty()) remove(KEY_FOLDER_HINTS) else putString(KEY_FOLDER_HINTS, v.joinToString("\n")) }
+
     /** Crash insurance: write a rolling recovery state every N minutes while playing (0 = off). */
     var recoveryMinutes: Int
-        get() = prefs.getInt(KEY_RECOVERY, 5).let { if (it in RECOVERY_CHOICES) it else 5 }
+        get() = if (locked) 0 else prefs.getInt(KEY_RECOVERY, 5).let { if (it in RECOVERY_CHOICES) it else 5 }
         set(v) = prefs.edit { putInt(KEY_RECOVERY, if (v in RECOVERY_CHOICES) v else 5) }
 
     /**
@@ -237,6 +260,8 @@ class AppSettings(context: Context) {
         private const val KEY_AUTO_BACKUP_AT = "auto_backup_at"
         private const val KEY_VOLUME = "game_volume"
         private const val KEY_RECOVERY = "recovery_minutes"
+        private const val KEY_LITE_ASKED = "lite_import_asked"
+        private const val KEY_FOLDER_HINTS = "folder_hints"
 
         val RECOVERY_CHOICES = listOf(0, 2, 5, 10)
         val REWIND_CHOICES = listOf(0, 1, 2, 5)

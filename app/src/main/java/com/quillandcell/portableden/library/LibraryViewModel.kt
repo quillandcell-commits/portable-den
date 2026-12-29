@@ -29,6 +29,8 @@ import com.quillandcell.portableden.emu.TexturePacks
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import com.quillandcell.portableden.saves.BackupArchive
+import com.quillandcell.portableden.saves.BackupContent
+import com.quillandcell.portableden.edition.Edition
 import com.quillandcell.portableden.saves.GameExtras
 import kotlinx.coroutines.Dispatchers
 import kotlin.math.roundToInt
@@ -455,22 +457,47 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Settings and on-screen layouts that travel in a backup (see BackupArchive.CONFIG_FILES). */
-    private suspend fun backupConfig(): Map<String, String> = mapOf(
-        "settings.txt" to BackupArchive.encodeSettings(settings.exportPortable()),
-        "touch-landscape.txt" to profiles.touchLayout(portrait = false).encode(),
-        "touch-portrait.txt" to profiles.touchLayout(portrait = true).encode(),
-        "games.json" to extras.export(),
-    )
+    private val backupContent = BackupContent(app)
+    private suspend fun backupConfig(): Map<String, String> = backupContent.config()
 
     /** @return true if the backup carried any config (backups made before v1.1 don't). */
-    private suspend fun applyBackupConfig(config: Map<String, String>): Boolean {
-        config["settings.txt"]?.let { settings.importPortable(BackupArchive.decodeSettings(it)) }
-        config["touch-landscape.txt"]?.let { profiles.saveTouchLayout(TouchLayout.decode(it), portrait = false) }
-        config["touch-portrait.txt"]?.let {
-            profiles.saveTouchLayout(TouchLayout.decode(it, TouchLayout.PORTRAIT_DEFAULT), portrait = true)
-        }
-        config["games.json"]?.let { extras.restore(it) }
-        return config.isNotEmpty()
+    private suspend fun applyBackupConfig(config: Map<String, String>): Boolean = backupContent.apply(config).also {
+        folderHint.value = settings.folderHints.firstOrNull()?.takeIf { db.folders().observeAllOnce().isEmpty() }
+    }
+
+    // ---- Portable Den Lite → Portable Den
+    /** Portable Den only: Lite is on this phone and the one-time question hasn't been answered. */
+    val liteOffer = MutableStateFlow(false)
+    /** A game folder to choose again (from Lite or a backup): the picker opens there. */
+    val folderHint = MutableStateFlow<String?>(null)
+
+    fun checkLiteOffer() = viewModelScope.launch(Dispatchers.IO) {
+        if (Edition.isLite || settings.liteImportAsked) return@launch
+        if (Edition.liteInstalled(getApplication())) liteOffer.value = true
+    }
+
+    fun dismissLiteOffer() { settings.liteImportAsked = true; liteOffer.value = false }
+    fun dismissFolderHint() { settings.folderHints = emptyList(); folderHint.value = null }
+
+    /** Copies Lite's saves, save states, settings, favourites and folder list into Portable Den. */
+    fun importFromLite() = viewModelScope.launch(Dispatchers.IO) {
+        settings.liteImportAsked = true
+        liteOffer.value = false
+        val app = getApplication<Application>()
+        val msg = runCatching {
+            // Only from the genuine Lite: its package and signing certificate, and the provider must be its own.
+            check(Edition.liteInstalled(app)) { "Portable Den Lite isn't on this phone." }
+            val owner = app.packageManager.resolveContentProvider(Edition.LITE_EXPORT_AUTHORITY, 0)?.packageName
+            check(owner == Edition.LITE_PACKAGE) { "Update Portable Den Lite first." }
+            val summary = backupLock.withLock {
+                val input = resolver.openInputStream(Uri.parse("content://${Edition.LITE_EXPORT_AUTHORITY}/backup.zip"))
+                    ?: error("Portable Den Lite didn't answer.")
+                input.use { BackupArchive.restore(it, app.filesDir) }
+            }
+            applyBackupConfig(summary.config)
+            "Brought over ${summary.files} save file${if (summary.files == 1) "" else "s"} from Portable Den Lite, plus its settings and favourites"
+        }.getOrElse { "Couldn't copy from Portable Den Lite: ${it.message}" }
+        status.update { it.copy(message = msg) }
     }
 
     fun setCover(game: Game, uri: Uri?) = viewModelScope.launch(Dispatchers.IO) {

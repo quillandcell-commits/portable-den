@@ -25,13 +25,19 @@ android {
         minSdk = 26
         targetSdk = 36
         // Bump versionCode by 1 for every upload to Play; versionName is what players see.
-        versionCode = 6
-        versionName = "1.2.1"
+        versionCode = 7
+        versionName = "1.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // SHA-256 of the certificates the other edition may be signed with (Play app signing keys,
+        // current, previous and quantum-ready, plus our upload key). Lite unlocks only for a Portable
+        // Den signed with one of these, and Portable Den imports only from a Lite signed with one of these.
+        buildConfigField("String", "FULL_CERTS", "\"C3C8C467F3BCE792D7C41EE594DE14ACFB41A741C33A3D1A3FC6AEF683596084,230EF26519B807C6147E9A66582A15B575D1FC53975424A7E9E8C30D4323BF69,F0EC231031951DB80CC7EB660E14BCF6E47344A170860ED44D7AD7235910E44E,1BD5D246160C8CA2F105992436D216B6F461A44CC0E1342AA6682EB083E755F4\"")
+        // TODO when Lite is on Play: add its Play app signing certificate(s) from Play Console > App integrity.
+        buildConfigField("String", "LITE_CERTS", "\"9B9AAFFCF426BB9BB2BED694AE5B90C0ADCD6FB28040009EBB20E2868F621477\"")
         // Each instrumented test gets a fresh process (libretro cores are process-global).
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         }
     }
 
@@ -42,6 +48,32 @@ android {
             keyAlias = signingValue("keyAlias", "PORTABLEDEN_KEY_ALIAS")
             keyPassword = signingValue("keyPassword", "PORTABLEDEN_KEY_PASSWORD")
         }
+        // Portable Den Lite has its own upload key (D:\\Keys\\pocketdenlite.jks).
+        create("lite") {
+            signingValue("liteStoreFile", "PORTABLEDEN_LITE_STORE_FILE")?.let { storeFile = file(it) }
+            storePassword = signingValue("liteStorePassword", "PORTABLEDEN_LITE_STORE_PASSWORD")
+            keyAlias = signingValue("liteKeyAlias", "PORTABLEDEN_LITE_KEY_ALIAS")
+            keyPassword = signingValue("liteKeyPassword", "PORTABLEDEN_LITE_KEY_PASSWORD")
+        }
+    }
+
+    // Two editions from the same code, so every fix ships to both:
+    //  full = Portable Den (paid), lite = Portable Den Lite (free; power features unlock when the
+    //  paid app is installed on the same phone, see edition/Edition.kt).
+    flavorDimensions += "edition"
+    productFlavors {
+        create("full") {
+            dimension = "edition"
+            isDefault = true
+            buildConfigField("boolean", "LITE", "false")
+            signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile?.isFile == true }
+        }
+        create("lite") {
+            dimension = "edition"
+            applicationIdSuffix = ".lite"
+            buildConfigField("boolean", "LITE", "true")
+            signingConfig = signingConfigs.getByName("lite").takeIf { it.storeFile?.isFile == true }
+        }
     }
 
     buildTypes {
@@ -49,7 +81,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile?.isFile == true }
+            // Signing is set per edition in productFlavors (a build type's own would win over it).
             // Native symbol tables in the bundle, so Play Console can symbolicate native crashes.
             ndk { debugSymbolLevel = "SYMBOL_TABLE" }
         }
@@ -62,6 +94,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {

@@ -32,7 +32,7 @@ object BackupArchive {
     }
 
     /** The only config entries written or accepted back (never files on disk: the caller applies them). */
-    val CONFIG_FILES = setOf("settings.txt", "touch-landscape.txt", "touch-portrait.txt", "games.json")
+    val CONFIG_FILES = setOf("settings.txt", "touch-landscape.txt", "touch-portrait.txt", "games.json", "library.txt")
     private const val CONFIG_MAX_BYTES = 8 * 1024 * 1024
 
     /** [config]: config file name -> text, from a restore (empty for backups made before v1.1). */

@@ -73,6 +73,10 @@ import com.quillandcell.portableden.input.GamepadProfile
 import com.quillandcell.portableden.input.LeftThumb
 import com.quillandcell.portableden.input.RightStick
 import com.quillandcell.portableden.saves.SaveSlots
+import com.quillandcell.portableden.edition.LockIcon
+import com.quillandcell.portableden.edition.LockedButton
+import com.quillandcell.portableden.edition.LockedChip
+import com.quillandcell.portableden.edition.LockedToggle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -120,6 +124,11 @@ data class PauseMenuModel(
     val gamePrefs: GamePrefs? = null,
     val gameSettingsOpen: Boolean = false,
     val allGamesOpacity: Int = 55,
+    /** Portable Den Lite without the paid app: full-edition features show a lock. */
+    val locked: Boolean = false,
+    /** The upgrade screen is open (after tapping a locked feature). */
+    val upgradeOpen: Boolean = false,
+    val fullInstalled: Boolean = false,
 )
 
 interface PauseMenuActions {
@@ -169,6 +178,10 @@ interface PauseMenuActions {
     fun closeGameSettings()
     fun setGameSetting(key: String, value: String?)
     fun clearGameSettings()
+    /** A locked feature was tapped (Lite): open the upgrade screen. */
+    fun showUpgrade()
+    fun closeUpgrade()
+    fun openFull()
 }
 
 /** Works with touch and with a controller (D-pad to move, A to select, B to resume). */
@@ -178,8 +191,11 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
     var slotDialog by remember { mutableStateOf<Int?>(null) }
     /** Waiting for "This game only" or "All games" (asked when the game has no own value yet). */
     var scopeAsk by remember { mutableStateOf<ScopeAsk?>(null) }
+    val lock = model.locked
     fun scoped(key: String, label: String, apply: (Boolean) -> Unit) {
-        if (model.gamePrefs?.hasOwn(key) == true) apply(true) else scopeAsk = ScopeAsk(label, apply)
+        // Settings for one game are a full-edition feature: Lite always changes it for all games.
+        if (lock) apply(false)
+        else if (model.gamePrefs?.hasOwn(key) == true) apply(true) else scopeAsk = ScopeAsk(label, apply)
     }
     // Back from the remap screen too: put controller focus on Resume again.
     LaunchedEffect(model.remapping) { if (!model.remapping) runCatching { resumeFocus.requestFocus() } }
@@ -195,7 +211,11 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
             colors = CardDefaults.cardColors(containerColor = Den.SURFACE, contentColor = Den.TEXT),
         ) {
             val pad = model.padProfile
-            if (model.remapping && pad != null) {
+            if (model.upgradeOpen) {
+                com.quillandcell.portableden.edition.UpgradeContent(
+                    model.fullInstalled, onGet = actions::openFull, onNotNow = actions::closeUpgrade, modifier = Modifier.padding(20.dp),
+                )
+            } else if (model.remapping && pad != null) {
                 RemapPanel(model.padName, model.remapProfile ?: pad, model.capturing, model.remapForGame, model.hasGameLayout, actions)
             } else if (model.cheatsOpen) {
                 CheatPanel(model.cheats, model.cheatsSupported, actions)
@@ -223,26 +243,31 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                     OutlinedButton(onClick = actions::takeScreenshot) { Text("Screenshot") }
                     OutlinedButton(onClick = actions::reset) { Text("Reset") }
                     TextButton(onClick = actions::exit) { Text("Exit game") }
+                    // Lite: one clear way to see what the full edition adds.
+                    if (lock) FilledTonalButton(onClick = actions::showUpgrade) { Text("⭐ Upgrade for HD") }
                 }
-                if (model.undoAvailable) {
+                if (model.undoAvailable && !lock) {
                     OutlinedButton(onClick = actions::undoLoad) { Text("Undo last state load") }
                 }
                 Text(
-                    "Controller shortcuts: Select + RB quick save · Select + LB quick load · Select + Y fast-forward · Select + X rewind",
+                    if (lock) "Controller shortcuts: Select + RB quick save · Select + LB quick load"
+                    else "Controller shortcuts: Select + RB quick save · Select + LB quick load · Select + Y fast-forward · Select + X rewind",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 Text("Fast-forward", style = MaterialTheme.typography.titleMedium)
                 ChipRow {
                     listOf(1 to "Off", 2 to "2×", 3 to "3×", 4 to "4×", 8 to "8×").forEach { (s, l) ->
-                        FilterChip(selected = model.fastForward == s, onClick = { actions.setFastForward(s) }, label = { Text(l) })
+                        if (lock && s > 1) LockedChip(l, actions::showUpgrade)
+                        else FilterChip(selected = model.fastForward == s, onClick = { actions.setFastForward(s) }, label = { Text(l) })
                     }
                 }
 
                 Text("Rewind", style = MaterialTheme.typography.titleMedium)
                 ChipRow {
                     listOf(0 to "Off", 1 to "1 s steps", 2 to "2 s steps", 5 to "5 s steps").forEach { (v, l) ->
-                        FilterChip(selected = model.rewindSeconds == v, onClick = { actions.setRewindSeconds(v) }, label = { Text(l) })
+                        if (lock && v > 0) LockedChip(l, actions::showUpgrade)
+                        else FilterChip(selected = model.rewindSeconds == v, onClick = { actions.setRewindSeconds(v) }, label = { Text(l) })
                     }
                 }
                 Text("Hold ◀◀ to go back. Needs a phone with 6 GB of memory or more, and slows the game slightly.",
@@ -260,14 +285,17 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     val recovery = if (byIndex.containsKey(SaveSlots.RECOVERY)) listOf(SaveSlots.RECOVERY) else emptyList()
                     items((listOf(SaveSlots.AUTO) + recovery + listOf(SaveSlots.QUICK) + SaveSlots.MANUAL).toList()) { slot ->
-                        SlotTile(slot, byIndex[slot]) { slotDialog = slot }
+                        // Lite: the Quick slot (plus Auto-save) is free; the 8 manual slots and Recovery are full-edition.
+                        val slotLocked = lock && (slot in SaveSlots.MANUAL || slot == SaveSlots.RECOVERY)
+                        SlotTile(slot, byIndex[slot], slotLocked) { if (slotLocked) actions.showUpgrade() else slotDialog = slot }
                     }
                 }
 
                 Text("Crash recovery", style = MaterialTheme.typography.bodyMedium)
                 ChipRow {
                     listOf(0 to "Off", 2 to "Every 2 min", 5 to "Every 5 min", 10 to "Every 10 min").forEach { (m, l) ->
-                        FilterChip(selected = model.recoveryMinutes == m, onClick = { actions.setRecoveryMinutes(m) }, label = { Text(l) })
+                        if (lock && m > 0) LockedChip(l, actions::showUpgrade)
+                        else FilterChip(selected = model.recoveryMinutes == m, onClick = { actions.setRecoveryMinutes(m) }, label = { Text(l) })
                     }
                 }
                 Text("Keeps a spare state while you play. If a game freezes or the app closes, load it from the Recovery slot.",
@@ -275,8 +303,9 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
 
                 HorizontalDivider()
                 Text("Screen and controls", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(onClick = actions::openGameSettings) { Text("Game settings…") }
-                val own = model.gamePrefs?.ownCount() ?: 0
+                if (lock) LockedButton("Game settings…", actions::showUpgrade)
+                else OutlinedButton(onClick = actions::openGameSettings) { Text("Game settings…") }
+                val own = if (lock) 0 else model.gamePrefs?.ownCount() ?: 0
                 Text(
                     if (own > 0) "$own setting${if (own == 1) "" else "s"} just for this game"
                     else "Orientation, picture, speed and controls just for this game",
@@ -285,14 +314,16 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 Text("Graphics", style = MaterialTheme.typography.titleMedium)
                 ChipRow {
                     GraphicsPreset.entries.forEach { p ->
-                        FilterChip(selected = model.preset == p, onClick = { actions.setPreset(p) }, label = { Text(p.label) })
+                        if (lock && p.factor > 1) LockedChip(p.label, actions::showUpgrade)
+                        else FilterChip(selected = model.preset == p, onClick = { actions.setPreset(p) }, label = { Text(p.label) })
                     }
                 }
                 Text("Resolution", style = MaterialTheme.typography.bodyMedium)
                 ChipRow {
                     FilterChip(selected = model.upscale == null, onClick = { actions.setUpscale(null) }, label = { Text("Default (${model.defaultFactor}×)") })
                     CoreSettings.UPSCALE_CHOICES.forEach { f ->
-                        FilterChip(selected = model.upscale == f, onClick = { actions.setUpscale(f) }, label = { Text(if (f == 1) "1× original" else "$f×") })
+                        if (lock && f > 1) LockedChip("$f×", actions::showUpgrade)
+                        else FilterChip(selected = model.upscale == f, onClick = { actions.setUpscale(f) }, label = { Text(if (f == 1) "1× original" else "$f×") })
                     }
                 }
                 Text("Applies right away. If the game slows down, go one step lower.", style = MaterialTheme.typography.bodySmall)
@@ -307,7 +338,8 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 Text("Screen filter", style = MaterialTheme.typography.bodyMedium)
                 ChipRow {
                     ScreenFilter.entries.forEach { f ->
-                        FilterChip(selected = model.screenFilter == f, onClick = { actions.setScreenFilter(f) }, label = { Text(f.label) })
+                        if (lock && f != ScreenFilter.NONE) LockedChip(f.label, actions::showUpgrade)
+                        else FilterChip(selected = model.screenFilter == f, onClick = { actions.setScreenFilter(f) }, label = { Text(f.label) })
                     }
                 }
                 Text("LCD, scanlines and CRT show when the picture is at least twice the console's height.",
@@ -321,8 +353,11 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                     }
                 }
                 Text("Advanced, for this game", style = MaterialTheme.typography.titleMedium)
-                CoreSettingsList(model.coreOptions, model.inheritedOptions, actions::setCoreOption)
-                if (model.needsRestart) {
+                if (lock) {
+                    LockedButton("Emulator settings for this game…", actions::showUpgrade)
+                    Text("Settings for every game are in Settings → Advanced.", style = MaterialTheme.typography.bodySmall)
+                } else CoreSettingsList(model.coreOptions, model.inheritedOptions, onChange = actions::setCoreOption)
+                if (lock) Unit else if (model.needsRestart) {
                     FilledTonalButton(onClick = actions::restartToApply) { Text("Restart game to apply") }
                     Text("Your progress is kept: Portable Den saves to the Auto slot and picks up right there.",
                         style = MaterialTheme.typography.bodySmall)
@@ -333,7 +368,8 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 HorizontalDivider()
                 Text("Cheats", style = MaterialTheme.typography.titleMedium)
                 val on = model.cheats.count { it.enabled }
-                OutlinedButton(onClick = actions::openCheats) {
+                if (lock) LockedButton("Add cheat codes…", actions::showUpgrade)
+                else OutlinedButton(onClick = actions::openCheats) {
                     Text(if (model.cheats.isEmpty()) "Add cheat codes…" else "Cheats ($on of ${model.cheats.size} on)…")
                 }
 
@@ -357,7 +393,8 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 Text("Move, resize or hide buttons, tune the stick, and turn on combo buttons (one touch = two buttons, e.g. L+R).",
                     style = MaterialTheme.typography.bodySmall)
 
-                Row(
+                if (lock) LockedToggle("Tilt steering", actions::showUpgrade)
+                else Row(
                     Modifier.fillMaxWidth().toggleable(value = model.tilt, role = Role.Switch, onValueChange = actions::setTilt),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -377,7 +414,8 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 if (pad != null) {
                     HorizontalDivider()
                     Text("Controller: ${model.padName ?: "gamepad"}", style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(onClick = actions::openRemap) { Text("Remap buttons…") }
+                    if (lock) LockedButton("Remap buttons…", actions::showUpgrade)
+                    else OutlinedButton(onClick = actions::openRemap) { Text("Remap buttons…") }
                     Text("Stick deadzone ${(pad.stickDeadzone * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
                     Slider(
                         value = pad.stickDeadzone, onValueChange = { actions.setPadProfile(pad.copy(stickDeadzone = it)) },
@@ -393,7 +431,8 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                     Text("Right stick", style = MaterialTheme.typography.bodyMedium)
                     ChipRow {
                         RightStick.entries.forEach { r ->
-                            FilterChip(selected = pad.rightStick == r, onClick = { actions.setPadProfile(pad.copy(rightStick = r)) }, label = { Text(r.label) })
+                            if (lock && r != pad.rightStick) LockedChip(r.label, actions::showUpgrade)
+                            else FilterChip(selected = pad.rightStick == r, onClick = { actions.setPadProfile(pad.copy(rightStick = r)) }, label = { Text(r.label) })
                         }
                     }
                 }
@@ -456,7 +495,7 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
 private class ScopeAsk(val label: String, val apply: (forGame: Boolean) -> Unit)
 
 @Composable
-private fun SlotTile(slot: Int, info: SaveSlots.Info?, onClick: () -> Unit) {
+private fun SlotTile(slot: Int, info: SaveSlots.Info?, locked: Boolean, onClick: () -> Unit) {
     val thumb by produceState<Bitmap?>(null, info?.thumb?.path, info?.savedAt) {
         value = info?.thumb?.let { f -> withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(f.path) }.getOrNull() } }
     }
@@ -472,7 +511,8 @@ private fun SlotTile(slot: Int, info: SaveSlots.Info?, onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             val bmp = thumb
-            if (bmp != null) Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (locked) LockIcon(22.dp)
+            else if (bmp != null) Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             else Text(if (info == null) "Empty" else "Saved", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
         }
         Text(SaveSlots.label(slot), style = MaterialTheme.typography.labelLarge)

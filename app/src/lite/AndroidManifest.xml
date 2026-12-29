@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Portable Den Lite only. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Lite unlocks while the paid Portable Den is installed (package and certificate checked, edition/Edition.kt). -->
+    <queries>
+        <package android:name="com.quillandcell.portableden" />
+    </queries>
+    <application>
+        <!-- Gives the genuine Portable Den (caller checked in code) one backup .zip of Lite's saves and settings. -->
+        <provider
+            android:name="com.quillandcell.portableden.edition.LiteExportProvider"
+            android:authorities="com.quillandcell.portableden.lite.export"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+    </application>
+</manifest>

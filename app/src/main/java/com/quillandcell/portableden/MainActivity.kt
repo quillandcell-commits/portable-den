@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.quillandcell.portableden.emu.EmuProcess
+import com.quillandcell.portableden.edition.Edition
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +85,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Lite unlocks (or locks again) the moment Portable Den is installed or removed: no restart.
+        Edition.refresh(this)
+        // Portable Den: offer once to bring over Lite's saves.
+        ViewModelProvider(this)[LibraryViewModel::class.java].checkLiteOffer()
         // Back from a game (or the app): refresh the automatic backup if any save changed.
         ViewModelProvider(this)[LibraryViewModel::class.java].autoBackupIfDue()
     }
@@ -102,6 +108,32 @@ class MainActivity : ComponentActivity() {
                 val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     // Installs it and starts it; from then on it's in the library.
                     uri?.let { vm.openSingleFile(it) { id -> play(id) } }
+                }
+                val liteOffer by vm.liteOffer.collectAsState()
+                val folderHint by vm.folderHint.collectAsState()
+                val folderAgain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                    vm.dismissFolderHint()
+                    uri?.let { vm.addFolder(it) }
+                }
+                if (liteOffer) {
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("Bring over your Lite saves?") },
+                        text = {
+                            Text("${Edition.LITE_NAME} is on this phone. Copy its game saves, save states, settings and favourites " +
+                                "into ${Edition.FULL_NAME}? Saves with the same name here are replaced. Lite keeps its own copy.")
+                        },
+                        confirmButton = { Button(onClick = { vm.importFromLite() }) { Text("Copy now") } },
+                        dismissButton = { TextButton(onClick = { vm.dismissLiteOffer() }) { Text("Not now") } },
+                    )
+                } else folderHint?.let { hint ->
+                    AlertDialog(
+                        onDismissRequest = { vm.dismissFolderHint() },
+                        title = { Text("Choose your games folder") },
+                        text = { Text("Android doesn't let one app hand its folder access to another, so pick your games folder once more. The picker opens where it was.") },
+                        confirmButton = { Button(onClick = { folderAgain.launchSafely(Uri.parse(hint), context) }) { Text("Choose folder") } },
+                        dismissButton = { TextButton(onClick = { vm.dismissFolderHint() }) { Text("Later") } },
+                    )
                 }
                 val coverDownload by vm.coverDownload.collectAsState()
                 if (coverDownload == null) {

@@ -78,6 +78,9 @@ fun TouchControls(
     onFastForward: () -> Unit = {},
     rewindOn: Boolean = false,
     onRewind: (Boolean) -> Unit = {},
+    /** Lite: full-edition controls. ▶▶ is drawn with a lock; combo buttons stay off and say why in the editor. */
+    lockedElements: Set<TouchElement> = emptySet(),
+    onLocked: () -> Unit = {},
 ) {
     val density = LocalDensity.current.density
     val view = LocalView.current
@@ -165,6 +168,7 @@ fun TouchControls(
                 val shown = layout.isShown(e)
                 if (!shown && !editing) continue
                 if (e == TouchElement.REWIND && !rewindOn) continue
+                if (e.isCombo && e in lockedElements && !editing) continue
                 // In the editor, hidden controls are drawn faintly so they can be picked and turned on.
                 val alpha = if (editing) (if (shown) 0.85f else 0.3f) else layout.opacity
                 val (cx, cy) = engine.centerOf(e)
@@ -192,6 +196,10 @@ fun TouchControls(
                                 fontSize = (if (text.length > 3) 10.dp else if (text.length > 2) 12.dp else 20.dp).toSp()),
                         )
                         drawText(label, topLeft = Offset(cx - label.size.width / 2f, cy - label.size.height / 2f))
+                        if (e in lockedElements) {
+                            val lock = measurer.measure("🔒", TextStyle(fontSize = 9.dp.toSp()))
+                            drawText(lock, topLeft = Offset(cx + r * 0.35f, cy - r - lock.size.height * 0.2f))
+                        }
                     }
                 }
                 if (editing && e == selected) {
@@ -204,6 +212,8 @@ fun TouchControls(
             EditToolbar(
                 selected = selected,
                 layout = layout,
+                lockedCombos = TouchElement.COMBO1 in lockedElements,
+                onLocked = onLocked,
                 onScale = { s -> selected?.let { e -> onLayoutChange(layout.with(e, layout.placement(e).copy(scale = s))) } },
                 onOpacity = { o -> onLayoutChange(layout.copy(opacity = o)) },
                 onShown = { show -> selected?.let { e -> onLayoutChange(layout.withShown(e, show)) } },
@@ -226,6 +236,8 @@ private fun SliderRow(content: @Composable () -> Unit) {
 private fun EditToolbar(
     selected: TouchElement?,
     layout: TouchLayout,
+    lockedCombos: Boolean,
+    onLocked: () -> Unit,
     onScale: (Float) -> Unit,
     onOpacity: (Float) -> Unit,
     onShown: (Boolean) -> Unit,
@@ -248,7 +260,10 @@ private fun EditToolbar(
             },
             color = Color.White, style = MaterialTheme.typography.labelLarge,
         )
-        if (selected != null && selected != TouchElement.MENU) {
+        if (selected != null && selected.isCombo && lockedCombos) {
+            Text("Combo buttons are in Portable Den.", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = onLocked) { Text("🔒  See what Portable Den adds", color = Color.White) }
+        } else if (selected != null && selected != TouchElement.MENU) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Show this control", color = Color.White)
                 Switch(checked = layout.isShown(selected), onCheckedChange = onShown)
@@ -273,7 +288,7 @@ private fun EditToolbar(
             Text("Lower “full tilt” = less thumb travel to run; raise the deadzone if you drift.",
                 color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
         }
-        if (selected != null && selected.isCombo) {
+        if (selected != null && selected.isCombo && !lockedCombos) {
             val current = layout.buttonsOf(selected)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (b in COMBO_CHOICES) {

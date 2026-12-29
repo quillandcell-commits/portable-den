@@ -169,7 +169,7 @@ private fun Header(onSettings: () -> Unit) {
             )
         }
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Text("Portable Den", color = Den.TEXT, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text(if (com.quillandcell.portableden.edition.Edition.isLite) com.quillandcell.portableden.edition.Edition.LITE_NAME else "Portable Den", color = Den.TEXT, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             Text(greeting(), color = Den.TEXT_DIM, fontSize = 13.sp)
         }
         IconButton(onClick = onSettings, modifier = Modifier.size(44.dp)) {

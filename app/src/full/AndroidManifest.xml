@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Portable Den (paid) only. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- To offer to bring over saves from Portable Den Lite (certificate checked, edition/Edition.kt),
+         and for its card in "More from the Den". -->
+    <queries>
+        <package android:name="com.quillandcell.portableden.lite" />
+    </queries>
+</manifest>
