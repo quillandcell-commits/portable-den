@@ -9,6 +9,9 @@
         <package android:name="com.quillandcell.dsden" />
         <package android:name="com.quillandcell.discden" />
         <package android:name="com.quillandcell.megaden" />
+        <package android:name="com.quillandcell.bitden" />
+        <package android:name="com.quillandcell.cartridgeden" />
+        <package android:name="com.quillandcell.eightbitden" />
     </queries>
     <application>
         <!-- Gives the genuine Portable Den (caller checked in code) one backup .zip of Lite's saves and settings. -->

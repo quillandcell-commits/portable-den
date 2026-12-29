@@ -98,7 +98,7 @@ object DenFamily {
     }
 
     /** What a Lite app shows after its own full edition: these full apps, in order. */
-    private val LITE_PICKS = listOf("den64", "dsden", "discden", "megaden")
+    private val LITE_PICKS = listOf("den64", "dsden", "discden", "bitden", "megaden", "cartden", "eightbitden")
 
     fun isInstalled(context: Context, app: DenApp): Boolean = try {
         context.packageManager.getPackageInfo(app.packageName, 0)
