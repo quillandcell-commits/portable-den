@@ -25,7 +25,7 @@ android {
         minSdk = 26
         targetSdk = 36
         // Bump versionCode by 1 for every upload to Play; versionName is what players see.
-        versionCode = 9
+        versionCode = 10
         versionName = "1.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // SHA-256 of the certificates the other edition may be signed with (Play app signing keys,

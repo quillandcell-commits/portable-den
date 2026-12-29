@@ -193,6 +193,55 @@ class SavesTest {
         assertEquals("original", File(b, "kept-7/old/0/DATA.BIN").readText())
     }
 
+    @Test fun aTornLastLineDoesNotSwallowTheAbandonMark() {
+        val b = phone("t7")
+        put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "played-since")
+        val work = File(b, "restore-8").apply { mkdirs() }
+        val live = File(b, "saves/PSP/SAVEDATA/G").canonicalFile
+        val aside = File(work, "old/0").apply { mkdirs(); File(this, "DATA.BIN").writeText("original") }
+        val j = File(work, BackupArchive.JOURNAL)
+        BackupArchive.record(j, "STEP", BackupArchive.enc(live.path), BackupArchive.enc(aside.path))
+        j.appendText("STEP\tpartial") // a crash mid-line
+        BackupArchive.record(j, "ABANDON") // must still be read as its own record
+        BackupArchive.recover(b)
+        assertEquals("played-since", File(live, "DATA.BIN").readText())
+        assertEquals("original", File(b, "kept-8/old/0/DATA.BIN").readText())
+    }
+
+    @Test fun aDamagedCompleteLineKeepsEverything() {
+        val b = phone("t8")
+        put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "new")
+        val work = File(b, "restore-9").apply { mkdirs() }
+        val live = File(b, "saves/PSP/SAVEDATA/G").canonicalFile
+        val aside = File(work, "old/0").apply { mkdirs(); File(this, "DATA.BIN").writeText("original") }
+        File(work, BackupArchive.JOURNAL).writeText("STEP\t${BackupArchive.enc(live.path)}\t${BackupArchive.enc(aside.path)}\tbadcrc\n")
+        BackupArchive.recover(b)
+        assertEquals("new", File(live, "DATA.BIN").readText())
+        assertEquals("original", File(b, "kept-9/old/0/DATA.BIN").readText())
+    }
+
+    @Test fun anOriginalNoStepAccountsForIsKept() {
+        val b = phone("t9")
+        val work = File(b, "restore-10").apply { mkdirs() }
+        File(work, "old/5").apply { mkdirs(); File(this, "DATA.BIN").writeText("original") }
+        BackupArchive.recover(b)
+        assertEquals("original", File(b, "kept-10/old/5/DATA.BIN").readText())
+    }
+
+    @Test fun recoveryNeverRollsBackOverASaveMadeSince() {
+        val b = phone("t10")
+        val work = File(b, "restore-11").apply { mkdirs() }
+        val live = File(b, "saves/PSP/SAVEDATA/G").canonicalFile
+        val aside = File(work, "old/0").apply { mkdirs(); File(this, "DATA.BIN").writeText("original") }
+        val j = File(work, BackupArchive.JOURNAL)
+        BackupArchive.record(j, "STEP", BackupArchive.enc(live.path), BackupArchive.enc(aside.path))
+        j.setLastModified(1_000_000_000_000)
+        put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "played-since") // written after the restore stopped
+        BackupArchive.recover(b)
+        assertEquals("played-since", File(live, "DATA.BIN").readText())
+        assertEquals("original", File(b, "kept-11/old/0/DATA.BIN").readText())
+    }
+
     @Test fun aPictureAloneNeverRemovesItsSaveState() {
         val a = phone("s1"); val b = phone("s2")
         put(a, "states/KEY/slot1.png", "new-picture")

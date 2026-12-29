@@ -329,7 +329,9 @@ object BackupArchive {
     internal fun record(journal: File, vararg fields: String) {
         require(fields.none { '\t' in it || '\n' in it }) { "bad journal field" }
         val body = fields.joinToString("\t")
-        java.io.FileOutputStream(journal, true).use { it.write("$body\t${crc(body)}\n".toByteArray()); it.fd.sync() }
+        // A line left half-written by a crash must not swallow this record: start on a fresh line.
+        val lead = if (journal.length() > 0 && java.io.RandomAccessFile(journal, "r").use { f -> f.seek(f.length() - 1); f.read() } != '\n'.code) "\n" else ""
+        java.io.FileOutputStream(journal, true).use { it.write("$lead$body\t${crc(body)}\n".toByteArray()); it.fd.sync() }
         journal.parentFile?.let { check(syncDir(it)) { "couldn't save the restore log" } }
     }
 
@@ -338,11 +340,14 @@ object BackupArchive {
         if (!journal.exists()) return emptyList()
         val text = journal.readText()
         val lines = text.split('\n').let { if (text.endsWith("\n")) it.dropLast(1) else it.dropLast(1) } // last piece without \n is partial
-        return lines.mapNotNull { line ->
+        // Only the last, unfinished piece (no line end) may be a crash leftover. A complete line that
+        // doesn't check out means the log can't be trusted: the caller keeps everything instead.
+        return lines.filter { it.isNotEmpty() }.map { line ->
             val parts = line.split('\t')
-            if (parts.size < 2) return@mapNotNull null
+            check(parts.size >= 2) { "damaged restore log" }
             val body = parts.dropLast(1).joinToString("\t")
-            if (crc(body) != parts.last()) null else parts.dropLast(1)
+            check(crc(body) == parts.last()) { "damaged restore log" }
+            parts.dropLast(1)
         }
     }
 
@@ -373,16 +378,31 @@ object BackupArchive {
      * halfway through is simply finished at the next start. Only paths inside the app's own save
      * folders and this restore's own work folder are ever touched. True if everything went back.
      */
-    private fun rollBack(work: File, root: File): Boolean = runCatching {
+    private fun rollBack(work: File, root: File, atStartup: Boolean = false): Boolean = runCatching {
         val journal = File(work, JOURNAL)
         val recs = records(journal)
-        if (recs.none { it[0] == "STEP" }) return@runCatching true
+        val oldEntries = File(work, "old").listFiles()?.map { it.canonicalPath }.orEmpty()
+        if (recs.none { it[0] == "STEP" }) return@runCatching oldEntries.isEmpty() // an original nobody accounts for: keep
         // Every record must make sense before anything is touched; otherwise leave it all alone.
         val steps = recs.filter { it[0] == "STEP" }.map { r ->
             check(r.size == 3) { "unreadable restore log" }
             val live = File(dec(r[1]) ?: error("unreadable restore log"))
             val aside = if (r[2] == "-") null else File(dec(r[2]) ?: error("unreadable restore log"))
             live to aside
+        }
+        // Every original in old/ must belong to a step; otherwise keep it all rather than lose one.
+        if (!oldEntries.all { e -> steps.any { it.second?.canonicalPath == e } }) return@runCatching false
+        // At start-up: a save written after this restore began (the player kept playing after an undo
+        // that couldn't finish) is never overwritten. Such a restore is kept for the player instead.
+        if (atStartup) {
+            // The log's last write is when the restore (or its undo) stopped. A file in a live save
+            // folder changed after that was saved by the player since: keep, don't roll back over it.
+            val stoppedAt = journal.lastModified()
+            val playedSince = steps.any { (live, aside) ->
+                aside != null && aside.exists() && live.exists() &&
+                    live.walkTopDown().filter { it.isFile }.any { it.lastModified() > stoppedAt + 2_000 }
+            }
+            if (playedSince) return@runCatching false
         }
         if (recs.lastOrNull()?.get(0) != ROLLBACK) record(journal, ROLLBACK)
         val oldDir = File(work, "old").canonicalPath + File.separator
@@ -396,7 +416,11 @@ object BackupArchive {
                 continue
             }
             if (!aside.canonicalPath.startsWith(oldDir)) { ok = false; continue }
-            if (!aside.exists()) continue // this step never started: the original is still in place
+            if (!aside.exists()) {
+                // Never started, or already moved back before an interruption: make sure that is durable.
+                if (live.parentFile?.let { syncDir(it) } == false || !syncDir(aside.parentFile ?: work)) ok = false
+                continue
+            }
             if (live.exists() && !live.deleteRecursively()) { ok = false; continue }
             live.parentFile?.mkdirs()
             if (!aside.renameTo(live)) ok = false
@@ -433,7 +457,7 @@ object BackupArchive {
                 recs == null -> keep(work) // the log can't even be read: set aside, never replayed
                 recs.any { it[0] == ABANDON } -> keep(work) // given up on before: never replayed
                 recs.lastOrNull()?.get(0) == DONE -> work.deleteRecursively() // committed
-                rollBack(work, root) -> work.deleteRecursively() // undone
+                rollBack(work, root, atStartup = true) -> work.deleteRecursively() // undone
                 else -> keep(work) // never retried: originals kept, nothing later gets overwritten
             }
         }
