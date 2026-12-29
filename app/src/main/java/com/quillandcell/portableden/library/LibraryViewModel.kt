@@ -386,7 +386,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves from a memory stick or another emulator: a .zip or .7z, or the SAVEDATA folder itself. */
     fun importSaves(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
         val saves = mutableSetOf<String>()
-        runCatching {
+        runCatching { BackupArchive.exclusive(files) { // never at the same time as a restore
             archives.read(uri, GameFiles.displayName(resolver, uri) ?: "saves.zip") { a ->
                 a.forEach({ Archive.isSafe(it.name) && SaveData.relativePath(it.name) != null }) { e, input ->
                     val rel = SaveData.relativePath(e.name)!!
@@ -394,7 +394,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     saves += rel.substringBefore('/')
                 }
             }
-        }
+        } }
         val n = saves.size
         status.update { it.copy(message = if (n > 0) "Imported ${plural(n, "save")}" else "No game saves found in that file") }
     }
@@ -402,12 +402,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun importSavesFolder(tree: Uri) = viewModelScope.launch(Dispatchers.IO) {
         val folders = mutableSetOf<String>()
         val name = SafTree.displayName(resolver, tree)
-        runCatching {
+        runCatching { BackupArchive.exclusive(files) { // never at the same time as a restore
             SafTree.files(resolver, tree, maxDepth = 4).forEach { e ->
                 val rel = SaveData.relativePath("$name/${e.relativePath}") ?: return@forEach
                 resolver.openInputStream(e.uri)?.use { SaveData.write(files, rel, it) }
                 folders += rel.substringBefore('/')
-            }
+            } }
         }
         status.update { it.copy(message = if (folders.isNotEmpty()) "Imported ${plural(folders.size, "save")}" else "No game saves found in that folder") }
     }

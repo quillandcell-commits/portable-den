@@ -179,6 +179,20 @@ class SavesTest {
         assertThrows(IllegalArgumentException::class.java) { BackupArchive.record(j, "STEP", odd, "-") }
     }
 
+    @Test fun aRestoreGivenUpOnIsNeverReplayedEvenIfItCouldNotBeRenamed() {
+        val b = phone("p6")
+        put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "played-since")
+        val work = File(b, "restore-7").apply { mkdirs() }
+        val live = File(b, "saves/PSP/SAVEDATA/G").canonicalFile
+        val aside = File(work, "old/0").apply { mkdirs(); File(this, "DATA.BIN").writeText("original") }
+        val j = File(work, BackupArchive.JOURNAL)
+        BackupArchive.record(j, "STEP", BackupArchive.enc(live.path), BackupArchive.enc(aside.path))
+        BackupArchive.record(j, "ABANDON") // marked, but the rename to kept- never happened
+        BackupArchive.recover(b)
+        assertEquals("played-since", File(live, "DATA.BIN").readText())
+        assertEquals("original", File(b, "kept-7/old/0/DATA.BIN").readText())
+    }
+
     @Test fun aPictureAloneNeverRemovesItsSaveState() {
         val a = phone("s1"); val b = phone("s2")
         put(a, "states/KEY/slot1.png", "new-picture")

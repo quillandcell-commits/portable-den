@@ -278,6 +278,8 @@ object BackupArchive {
             val journal = File(work, JOURNAL)
             val old = File(work, "old").apply { mkdirs() }
             keepWork = true
+            // The work folder itself must be findable after a power cut before any original moves into it.
+            check(syncDir(old) && syncDir(work) && syncDir(work.parentFile!!)) { "couldn't prepare the restore" }
             try {
                 steps.forEachIndexed { i, st ->
                     val aside = if (st.live.exists()) File(old, "$i") else null
@@ -390,13 +392,15 @@ object BackupArchive {
             if (allowed.none { live.canonicalPath.startsWith(it) }) { ok = false; continue }
             if (aside == null) {
                 if (live.exists() && !live.deleteRecursively()) ok = false
+                else if (live.parentFile?.let { syncDir(it) } == false) ok = false
                 continue
             }
             if (!aside.canonicalPath.startsWith(oldDir)) { ok = false; continue }
             if (!aside.exists()) continue // this step never started: the original is still in place
             if (live.exists() && !live.deleteRecursively()) { ok = false; continue }
             live.parentFile?.mkdirs()
-            if (!aside.renameTo(live)) ok = false else live.parentFile?.let { syncDir(it) }
+            if (!aside.renameTo(live)) ok = false
+            else if (live.parentFile?.let { syncDir(it) } == false || !syncDir(aside.parentFile!!)) ok = false
         }
         ok
     }.getOrDefault(false)
@@ -406,8 +410,13 @@ object BackupArchive {
      * its folder, with every original still in it, is renamed "kept-..." and left for the player.
      */
     private fun keep(work: File) {
-        work.renameTo(File(work.parentFile, "kept-" + work.name.removePrefix("restore-")))
+        // Marked first, so even if the rename below fails it is never replayed (see [recover]).
+        runCatching { record(File(work, JOURNAL), ABANDON) }
+        val kept = File(work.parentFile, "kept-" + work.name.removePrefix("restore-"))
+        if (work.renameTo(kept)) syncDir(work.parentFile!!)
     }
+
+    private const val ABANDON = "ABANDON"
 
     /** Folders of originals from restores that couldn't be undone; shown in Settings (Saves). */
     fun keptFolders(filesDir: File): List<File> = filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("kept-") }?.toList().orEmpty()
@@ -419,9 +428,11 @@ object BackupArchive {
     fun recover(filesDir: File) = exclusive(filesDir) {
         val root = filesDir.canonicalFile
         filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("restore-") }?.forEach { work ->
-            val last = records(File(work, JOURNAL)).lastOrNull()?.get(0)
+            val recs = runCatching { records(File(work, JOURNAL)) }.getOrNull()
             when {
-                last == DONE -> work.deleteRecursively() // committed
+                recs == null -> keep(work) // the log can't even be read: set aside, never replayed
+                recs.any { it[0] == ABANDON } -> keep(work) // given up on before: never replayed
+                recs.lastOrNull()?.get(0) == DONE -> work.deleteRecursively() // committed
                 rollBack(work, root) -> work.deleteRecursively() // undone
                 else -> keep(work) // never retried: originals kept, nothing later gets overwritten
             }
