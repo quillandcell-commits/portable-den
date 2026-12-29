@@ -34,6 +34,10 @@ import android.widget.Toast
  *    "Open" works when a sister app is installed.
  *
  * TO PUBLISH A NEW APP: set its `listed` to true here, in every Den app, in their next update.
+ *
+ * LITE EDITIONS (package name ends in ".lite"): a full app lists only full apps. A Lite app lists
+ * its own full edition first, then the other Dens' Lite editions that are listed. Never the other
+ * full apps. A Lite entry without its own icon drawables uses its full app's icon.
  * Unlisted apps are hidden in release builds (no dead Play links) but shown as a preview in
  * debug builds so the layout can be checked.
  */
@@ -56,8 +60,12 @@ object DenFamily {
         DenApp("den64", "com.quillandcell.den64", "Den64", "Plays your .z64, .n64 and .v64 games", listed = true),
         DenApp("discden", "com.quillandcell.discden", "Disc Den", "Plays your .cue, .chd and .pbp disc games", listed = true),
         DenApp("portableden", "com.quillandcell.portableden", "Portable Den", "Plays your .iso, .cso and .chd handheld games", listed = true),
-        // Portable Den Lite (only in Portable Den's own builds for now; set listed = true once it's on Google Play).
-        DenApp("portabledenlite", "com.quillandcell.portableden.lite", "Portable Den Lite", "Plays your .iso, .cso and .chd games at no cost", listed = false)
+        // Lite editions: set listed = true once each one is live on Google Play.
+        DenApp("portabledenlite", "com.quillandcell.portableden.lite", "Portable Den Lite", "Plays your .iso, .cso and .chd games at no cost", listed = false),
+        DenApp("cartdenlite", "com.quillandcell.cartridgeden.lite", "Cartridge Den Lite", "Plays your .gba, .gbc and .gb games at no cost", listed = false),
+        DenApp("dsdenlite", "com.quillandcell.dsden.lite", "DS Den Lite", "Plays your .nds games at no cost", listed = false),
+        DenApp("bitdenlite", "com.quillandcell.bitden.lite", "16-Bit Den Lite", "Plays your .sfc and .smc games at no cost", listed = false),
+        DenApp("den64lite", "com.quillandcell.den64.lite", "Den64 Lite", "Plays your .z64, .n64 and .v64 games at no cost", listed = false)
     )
 
     /** Colors so each app can match its own theme. */
@@ -69,10 +77,22 @@ object DenFamily {
         val onAccent: Int
     )
 
-    /** The other Den apps to show: listed ones, plus unlisted previews in debug builds. */
+    private fun isLite(pkg: String) = pkg.endsWith(".lite")
+
+    /**
+     * The other Den apps to show, in order. Full app: the other full apps. Lite app: its own full
+     * edition first, then the other Lite editions. Listed ones only, plus unlisted previews in debug builds.
+     */
     fun visible(context: Context): List<DenApp> {
         val debug = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        return APPS.filter { it.packageName != context.packageName && (it.listed || debug) }
+        val me = context.packageName
+        val shown = APPS.filter { it.packageName != me && (it.listed || debug) }
+        if (!isLite(me)) return shown.filter { !isLite(it.packageName) }
+        val full = me.removeSuffix(".lite")
+        val own = shown.filter { it.packageName == full }.map {
+            it.copy(tagline = "Unlocks everything in Lite")
+        }
+        return own + shown.filter { isLite(it.packageName) }
     }
 
     fun isInstalled(context: Context, app: DenApp): Boolean = try {
@@ -112,8 +132,11 @@ object DenFamily {
     /** The app's launcher icon (background + foreground), cropped like a home-screen icon. */
     fun icon(context: Context, app: DenApp): Drawable? {
         val res = context.resources
-        val bg = res.getIdentifier("den_icon_${app.key}_bg", "drawable", context.packageName)
-        val fg = res.getIdentifier("den_icon_${app.key}_fg", "drawable", context.packageName)
+        fun id(k: String, part: String) = res.getIdentifier("den_icon_${k}_$part", "drawable", context.packageName)
+        var key = app.key
+        if ((id(key, "bg") == 0 || id(key, "fg") == 0) && key.endsWith("lite")) key = key.removeSuffix("lite")
+        val bg = id(key, "bg")
+        val fg = id(key, "fg")
         if (bg == 0 || fg == 0) return null
         val layers = LayerDrawable(arrayOf(context.getDrawable(bg)!!, context.getDrawable(fg)!!))
         // Adaptive icons are drawn on a 108dp canvas with the art in the middle 72dp: zoom in a bit.
@@ -136,7 +159,9 @@ object DenFamily {
         col.addView(text(context, "More from the Den", 16f, style.text, bold = true).apply {
             setPadding(dp(context, 2), 0, 0, dp(context, 2))
         })
-        col.addView(text(context, "Our other emulators. Same cozy design, no ads.", 13f, style.textDim).apply {
+        val subtitle = if (isLite(context.packageName)) "Unlock everything, or try our other emulators. No ads."
+        else "Our other emulators. Same cozy design, no ads."
+        col.addView(text(context, subtitle, 13f, style.textDim).apply {
             setPadding(dp(context, 2), 0, 0, dp(context, 10))
         })
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }

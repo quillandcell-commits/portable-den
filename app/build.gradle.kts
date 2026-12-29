@@ -71,6 +71,9 @@ android {
         create("lite") {
             dimension = "edition"
             applicationIdSuffix = ".lite"
+            // Lite's 1.2.2 needed a second upload (More from the Den order). Remove this line at the
+            // next release and bump the shared versionCode above to 9 for both editions.
+            versionCode = 8
             buildConfigField("boolean", "LITE", "true")
             signingConfig = signingConfigs.getByName("lite").takeIf { it.storeFile?.isFile == true }
         }
