@@ -97,24 +97,81 @@ class SavesTest {
         assertEquals("newest", File(dir, "DATA.BIN").readText())
     }
 
+    private fun backupOf(src: File, name: String): File {
+        val z = tmp.newFile(name)
+        BackupArchive.writeSafely(src, File(tmp.root, "cache-$name/b.zip"), emptyMap(), emptyMap(), target = { z.outputStream() }, readBack = { z.inputStream() })
+        return z
+    }
+
     @Test fun anInterruptedRestoreIsUndoneOnNextStart() {
         val a = phone("r1"); val b = phone("r2")
         put(a, "saves/PSP/SAVEDATA/G/DATA.BIN", "new")
-        val z = tmp.newFile("r.zip")
-        BackupArchive.writeSafely(a, File(tmp.root, "cache6/b.zip"), emptyMap(), emptyMap(), target = { z.outputStream() }, readBack = { z.inputStream() })
+        val z = backupOf(a, "r.zip")
         put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "original"); put(b, "saves/PSP/SAVEDATA/G/sub/x.bin", "original-sub")
-        // Simulate the app being killed right after the original folder was moved aside.
+        // The app is killed right after the original folder was moved aside (its record was written first).
         val work = File(b, "restore-1").apply { mkdirs() }
-        val live = File(b, "saves/PSP/SAVEDATA/G"); val aside = File(work, "old/0").apply { parentFile!!.mkdirs() }
-        File(work, "journal.txt").writeText("${live.path}\t${aside.path}\n")
+        val live = File(b, "saves/PSP/SAVEDATA/G").canonicalFile; val aside = File(work, "old/0").apply { parentFile!!.mkdirs() }
+        BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", live.path, aside.path)
         assertTrue(live.renameTo(aside))
         BackupArchive.recover(b)
         assertEquals("original", File(live, "DATA.BIN").readText()); assertEquals("original-sub", File(live, "sub/x.bin").readText())
         assertFalse(work.exists())
-        // A normal restore after that works and leaves no work folder behind.
         z.inputStream().use { BackupArchive.restore(it, b) }
         assertEquals("new", File(live, "DATA.BIN").readText()); assertFalse(File(live, "sub").exists())
         assertTrue(b.listFiles()!!.none { it.name.startsWith("restore-") })
+    }
+
+    @Test fun aJournalLineCutShortIsIgnoredAndDeletesNothing() {
+        val b = phone("p1")
+        put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "keep")
+        val work = File(b, "restore-2").apply { mkdirs() }
+        // Killed while writing the record, before any rename: a partial path, no checksum, no line end.
+        File(work, BackupArchive.JOURNAL).writeText("STEP\t" + File(b, "saves/PSP/SAVEDATA").canonicalPath)
+        BackupArchive.recover(b)
+        assertEquals("keep", File(b, "saves/PSP/SAVEDATA/G/DATA.BIN").readText())
+    }
+
+    @Test fun aRecordOutsideTheSaveFoldersIsNeverActedOn() {
+        val b = phone("p2")
+        put(b, "system/important.txt", "keep")
+        val work = File(b, "restore-3").apply { mkdirs() }
+        BackupArchive.record(File(work, BackupArchive.JOURNAL), "STEP", File(b, "system").canonicalPath, "-")
+        BackupArchive.recover(b)
+        assertEquals("keep", File(b, "system/important.txt").readText())
+        assertTrue(work.exists()) // not cleaned up: kept for a look rather than guessed at
+    }
+
+    @Test fun aRollBackRecordAfterDoneMeansUndo() {
+        val b = phone("p3")
+        put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "new-in-place")
+        val work = File(b, "restore-4").apply { mkdirs() }
+        val live = File(b, "saves/PSP/SAVEDATA/G").canonicalFile
+        val aside = File(work, "old/0").apply { mkdirs(); File(this, "DATA.BIN").writeText("original") }
+        val j = File(work, BackupArchive.JOURNAL)
+        BackupArchive.record(j, "STEP", live.path, aside.path); BackupArchive.record(j, BackupArchive.DONE); BackupArchive.record(j, "ROLLBACK")
+        BackupArchive.recover(b)
+        assertEquals("original", File(live, "DATA.BIN").readText()); assertFalse(work.exists())
+    }
+
+    @Test fun aPictureAloneNeverRemovesItsSaveState() {
+        val a = phone("s1"); val b = phone("s2")
+        put(a, "states/KEY/slot1.png", "new-picture")
+        File(a, "states/KEY/slot1.png").setLastModified(2_000_000_000_000)
+        val z = backupOf(a, "pic.zip")
+        put(b, "states/KEY/slot1.state", "my-state"); File(b, "states/KEY/slot1.state").setLastModified(1_000_000_000_000)
+        z.inputStream().use { BackupArchive.restore(it, b) }
+        assertEquals("my-state", File(b, "states/KEY/slot1.state").readText())
+        assertEquals("new-picture", File(b, "states/KEY/slot1.png").readText())
+    }
+
+    @Test fun keepNewerGoesByTheStateNotItsPicture() {
+        val lite = phone("s3"); val full = phone("s4")
+        put(lite, "states/KEY/slot1.state", "lite-state"); File(lite, "states/KEY/slot1.state").setLastModified(1_000_000_000_000)
+        put(lite, "states/KEY/slot1.png", "lite-pic"); File(lite, "states/KEY/slot1.png").setLastModified(2_100_000_000_000)
+        val z = backupOf(lite, "st.zip")
+        put(full, "states/KEY/slot1.state", "full-state"); File(full, "states/KEY/slot1.state").setLastModified(2_000_000_000_000)
+        z.inputStream().use { BackupArchive.restore(it, full, keepNewer = true) }
+        assertEquals("full-state", File(full, "states/KEY/slot1.state").readText())
     }
 
     @Test fun aBrokenTexturePackLeavesNothingBehind() {

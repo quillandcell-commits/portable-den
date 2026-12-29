@@ -66,6 +66,9 @@ data class LibraryUiState(
 )
 
 /** Library screen state: Room is the single source of truth; scans write to it. */
+/** One backup or restore at a time in this process, whichever screen started it. */
+private val sharedBackupLock = Mutex()
+
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val db = (app as PortableDenApp).database
     private val resolver = app.contentResolver
@@ -74,7 +77,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val scanLock = Mutex()
     private val covers = CoverStore(app)
     private val coverLock = Mutex()
-    private val backupLock = Mutex()
+    private val backupLock = sharedBackupLock
 
     private val files: File = app.filesDir
     private val settings = AppSettings(app)
@@ -113,11 +116,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            settings.dropUrisWithoutPermission(resolver)
-            // A restore interrupted last time (app closed, phone off): put the original saves back.
-            backupLock.withLock { runCatching { BackupArchive.recover(files) } }
-        }
+        viewModelScope.launch(Dispatchers.IO) { settings.dropUrisWithoutPermission(resolver) } // restores cut short are undone in PortableDenApp.onCreate
         // Pick up new/removed files every time the library opens (unchanged files are skipped).
         rescanAll(quiet = true)
     }
@@ -294,6 +293,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         settings.autoBackupUri = uri?.toString()
+        settings.autoBackupGood = null // unknown in a newly chosen folder: checked on the next run
         settings.lastAutoBackupAt = 0L
         if (uri != null) autoBackupIfDue(force = true) else status.update { it.copy(message = "Automatic backup is off") }
     }
@@ -301,19 +301,18 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /** Called when the library comes back after a game: writes the backup if saves changed. */
     fun autoBackupIfDue(force: Boolean = false) = viewModelScope.launch(Dispatchers.IO) {
         val target = settings.autoBackupUri ?: return@launch
-        val newest = listOf("saves/PSP/SAVEDATA", "states").flatMap { File(files, it).walkTopDown().filter { f -> f.isFile }.toList() }
-            .maxOfOrNull { it.lastModified() } ?: 0L
-        if (!force && newest <= settings.lastAutoBackupAt) return@launch
-        if (backupLock.isLocked && !force) return@launch
-        val startedAt = System.currentTimeMillis()
-        val targetUri = Uri.parse(target)
-        if (!android.provider.DocumentsContract.isTreeUri(targetUri)) {
+        if (!android.provider.DocumentsContract.isTreeUri(Uri.parse(target))) {
             // Set up before 1.2.2 as a single file, which a failed write could spoil: ask for a folder.
             settings.autoBackupUri = null
             status.update { it.copy(message = "Automatic backup now keeps two copies in a folder. Choose a folder in Settings to turn it back on.") }
             return@launch
         }
-        val ok = runCatching { writeAutoBackup(targetUri) }.isSuccess
+        val newest = listOf("saves/PSP/SAVEDATA", "states").flatMap { File(files, it).walkTopDown().filter { f -> f.isFile }.toList() }
+            .maxOfOrNull { it.lastModified() } ?: 0L
+        if (!force && newest <= settings.lastAutoBackupAt) return@launch
+        if (backupLock.isLocked && !force) return@launch
+        val startedAt = System.currentTimeMillis()
+        val ok = runCatching { writeAutoBackup(Uri.parse(target)) }.isSuccess
         if (ok) settings.lastAutoBackupAt = startedAt
         else status.update { it.copy(message = "Automatic backup failed. Check your free space, or choose the backup file again in Settings.") }
         if (ok && force) status.update { it.copy(message = "Automatic backup is on") }
@@ -511,6 +510,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             // only fill a fresh one. Saves and states: whichever copy is newer wins.
             val fresh = db.folders().observeAllOnce().isEmpty() && db.games().observeLibraryOnce().isEmpty() &&
                 File(app.filesDir, "states").walkTopDown().none { it.isFile }
+            check(!com.quillandcell.portableden.emu.EmuProcess.isAlive(app)) { "Close the game first, then try again." }
             val summary = backupLock.withLock {
                 val input = resolver.openInputStream(Uri.parse("content://${Edition.LITE_EXPORT_AUTHORITY}/backup.zip"))
                     ?: error("Portable Den Lite didn't answer.")
@@ -535,27 +535,48 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val view: StateFlow<LibraryViewMode> = _view
     fun setView(v: LibraryViewMode) { settings.libraryView = v; _view.value = v }
 
-    private suspend fun writeBackup(target: Uri): BackupArchive.Summary = backupLock.withLock {
+    private suspend fun writeBackup(target: Uri): BackupArchive.Summary = backupLock.withLock { writeBackupUnlocked(target) }
+
+    private suspend fun writeBackupUnlocked(target: Uri): BackupArchive.Summary {
         val titles = db.games().observeLibraryOnce().associate { it.saveKey to it.displayTitle }
-        BackupArchive.writeSafely(files, File(getApplication<Application>().cacheDir, "backup.zip"), titles, backupConfig(),
+        return BackupArchive.writeSafely(files, File(getApplication<Application>().cacheDir, "backup.zip"), titles, backupConfig(),
             target = { resolver.openOutputStream(target, "wt") ?: error("Can't write there") },
             readBack = { resolver.openInputStream(target) })
     }
 
-    /** The two automatic backup files; the one not being written is never opened. */
-    private suspend fun writeAutoBackup(tree: Uri): BackupArchive.Summary {
+    /**
+     * The two automatic backup files. The one recorded as the last verified good backup is never
+     * written to; the other one is (re)written, checked, and only then recorded as the good one.
+     * File dates aren't trusted (cloud folders report them unreliably). With no record yet (first run,
+     * or a folder chosen again), a file that is missing or not a readable backup is written first,
+     * and if both are good backups a third file is created rather than overwriting either.
+     */
+    private suspend fun writeAutoBackup(tree: Uri): BackupArchive.Summary = backupLock.withLock {
         val app = getApplication<Application>()
         val dir = androidx.documentfile.provider.DocumentFile.fromTreeUri(app, tree) ?: error("Can't open that folder")
-        val names = listOf("Portable Den auto-backup 1.zip", "Portable Den auto-backup 2.zip")
-        val existing = names.map { dir.findFile(it) }
-        val i = when {
-            existing[0] == null -> 0
-            existing[1] == null -> 1
-            else -> if (existing[0]!!.lastModified() <= existing[1]!!.lastModified()) 0 else 1
+        val names = listOf("Portable Den auto-backup 1.zip", "Portable Den auto-backup 2.zip", "Portable Den auto-backup 3.zip")
+        val docs = names.map { n -> dir.listFiles().firstOrNull { it.name == n && it.isFile } }
+        val good = settings.autoBackupGood
+        val target = when {
+            good != null && docs.any { it?.uri?.toString() == good } ->
+                // The other slot: the first that isn't the good one (create it if it's missing).
+                names.indices.first { i -> docs[i]?.uri?.toString() != good && (i < 2 || docs[i] != null) }
+            else -> names.indices.firstOrNull { i -> i < 2 && (docs[i] == null || !readableBackup(docs[i]!!.uri)) } ?: 2
         }
-        val doc = existing[i] ?: dir.createFile("application/zip", names[i]) ?: error("Can't create a file there")
-        return writeBackup(doc.uri)
+        val doc = docs[target] ?: dir.createFile("application/zip", names[target]) ?: error("Can't create a file there")
+        val summary = writeBackupUnlocked(doc.uri)
+        settings.autoBackupGood = doc.uri.toString()
+        summary
     }
+
+    /** True if [uri] holds a complete backup (opens as a zip with our manifest). */
+    private fun readableBackup(uri: Uri): Boolean = runCatching {
+        val tmp = File(getApplication<Application>().cacheDir, "check.zip")
+        try {
+            resolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { i.copyTo(it) } } ?: return@runCatching false
+            java.util.zip.ZipFile(tmp).use { it.getEntry(BackupArchive.MANIFEST) != null }
+        } finally { tmp.delete() }
+    }.getOrDefault(false)
 
     /** Writes all game saves + save states into one .zip the player chose (SAF). */
     fun exportBackup(target: Uri) = viewModelScope.launch(Dispatchers.IO) {
@@ -570,6 +591,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /** Restores a backup made by [exportBackup]. Same-named saves are replaced. */
     fun importBackup(source: Uri) = viewModelScope.launch(Dispatchers.IO) {
         val msg = runCatching {
+            check(!com.quillandcell.portableden.emu.EmuProcess.isAlive(getApplication())) { "Close the game first, then try again." }
             // One restore or backup at a time (a second one would race on the same files).
             val summary = backupLock.withLock {
                 val input = resolver.openInputStream(source) ?: error("Can't open that file")

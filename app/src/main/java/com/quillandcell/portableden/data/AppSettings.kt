@@ -167,6 +167,11 @@ class AppSettings(context: Context) {
         get() = prefs.getString(KEY_AUTO_BACKUP, null)?.takeIf { !locked }
         set(v) = prefs.edit { putString(KEY_AUTO_BACKUP, v) }
 
+    /** The automatic backup file last written and verified in full: never the next one written. */
+    var autoBackupGood: String?
+        get() = prefs.getString("auto_backup_good", null)
+        set(v) = prefs.edit { putString("auto_backup_good", v) }
+
     var lastAutoBackupAt: Long
         get() = prefs.getLong(KEY_AUTO_BACKUP_AT, 0L)
         set(v) = prefs.edit { putLong(KEY_AUTO_BACKUP_AT, v) }
