@@ -96,7 +96,7 @@ fun SettingsScreen(vm: LibraryViewModel, onLicenses: () -> Unit, onBack: () -> U
     val coverFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { coverFolder = it.toString(); vm.setCoverFolder(it) }
     }
-    val autoBackupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+    val autoBackupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { autoBackup = it.toString(); vm.setAutoBackupFile(it) }
     }
     val textureFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -308,13 +308,14 @@ fun SettingsScreen(vm: LibraryViewModel, onLicenses: () -> Unit, onBack: () -> U
                     }
                 }
                 Text("Automatic backup", style = MaterialTheme.typography.titleSmall)
-                Text("Portable Den rewrites one backup file after each play session. Put it in a Google Drive (or other " +
-                    "cloud) folder and that app keeps it synced: Portable Den itself never uploads anything.",
+                Text("After each play session Portable Den updates a backup in a folder you choose. It keeps two files there " +
+                    "and rewrites the older one, so a good backup is always left. Choose a Google Drive (or other cloud) " +
+                    "folder and that app keeps it synced: Portable Den itself never uploads anything.",
                     style = MaterialTheme.typography.bodySmall)
                 if (lock) LockedButton("Turn on…", showUpgrade)
                 else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { autoBackupPicker.launchSafely("Portable Den-auto-backup.zip", context) }) {
-                        Text(if (autoBackup == null) "Turn on…" else "Change file…")
+                    TextButton(onClick = { autoBackupPicker.launchSafely(null, context) }) {
+                        Text(if (autoBackup == null) "Turn on…" else "Change folder…")
                     }
                     if (autoBackup != null) TextButton(onClick = { autoBackup = null; vm.setAutoBackupFile(null) }) { Text("Turn off") }
                 }

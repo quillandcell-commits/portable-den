@@ -159,6 +159,7 @@ object BackupArchive {
         val work = File(filesDir, "restore-${System.nanoTime()}").apply { mkdirs() }
         class Staged(val file: File, val target: File, val time: Long, val root: String, val group: String)
         val staged = mutableListOf<Staged>()
+        var keepWork = false
         try {
             // 1. The whole file, so a download that stopped early can't pass for a smaller backup.
             val zipFile = File(work, "in.zip")
@@ -209,49 +210,108 @@ object BackupArchive {
                 }
             }
             zipFile.delete()
-            // 3. Put each group in place; on any failure, undo everything.
-            val old = File(work, "old").apply { mkdirs() }
-            val movedAside = mutableListOf<Pair<File, File>>() // original place -> where it waits
-            val placed = mutableListOf<File>()
+            // 3. Plan: each save folder is assembled whole in the work folder, then swapped in with two
+            //    renames; a state and its picture are swapped file by file.
+            class Step(val live: File, val incoming: File?) // incoming null: the live file just goes
+            val steps = mutableListOf<Step>()
             var count = 0
             var bytes = 0L
-            try {
-                for ((group, files) in staged.groupBy { it.group }.toSortedMap()) {
-                    val unitDir = if (files.first().root == "saves") File(canonicalRoot, group) else null
-                    val existing: List<File> = unitDir?.let { d -> if (d.isDirectory) listOf(d) else emptyList() }
-                        ?: files.map { it.target }.filter { it.exists() } +
-                            // a state's picture (or the state) already there with the same base name
-                            files.first().target.let { t -> t.parentFile?.listFiles { f -> f.nameWithoutExtension == t.nameWithoutExtension && f.isFile }?.toList() ?: emptyList() }
-                    val existingUnique = existing.distinct()
-                    if (keepNewer && existingUnique.isNotEmpty()) {
-                        val theirs = files.maxOf { it.time }
-                        val ours = existingUnique.flatMap { f -> if (f.isDirectory) f.walkTopDown().filter { it.isFile }.toList() else listOf(f) }
-                            .maxOfOrNull { it.lastModified() } ?: 0L
+            val newRoot = File(work, "new")
+            for ((group, files) in staged.groupBy { it.group }.toSortedMap()) {
+                val theirs = files.maxOf { it.time }
+                if (files.first().root == "saves") {
+                    val live = File(canonicalRoot, group)
+                    if (keepNewer && live.exists()) {
+                        val ours = live.walkTopDown().filter { it.isFile }.maxOfOrNull { it.lastModified() } ?: 0L
                         if (theirs <= 0 || ours >= theirs) continue
                     }
-                    for (f in existingUnique) {
-                        val aside = File(old, "${movedAside.size}")
-                        check(f.renameTo(aside)) { "couldn't make room for ${f.name}" }
-                        movedAside += f to aside
+                    val whole = File(newRoot, "${steps.size}")
+                    for (f in files) {
+                        val dest = File(whole, f.target.relativeTo(live).path)
+                        dest.parentFile?.mkdirs()
+                        check(f.file.renameTo(dest)) { "couldn't prepare ${f.target.name}" }
+                        if (f.time > 0) dest.setLastModified(f.time)
+                        count++; bytes += dest.length()
                     }
-                    for (s in files) {
-                        s.target.parentFile?.mkdirs()
-                        val len = s.file.length()
-                        check(s.file.renameTo(s.target)) { "couldn't put ${s.target.name} in place" }
-                        placed += s.target
-                        if (s.time > 0) s.target.setLastModified(s.time)
-                        count++
-                        bytes += len
+                    steps += Step(live, whole)
+                } else {
+                    val t = files.first().target
+                    val same = t.parentFile?.listFiles { x -> x.isFile && x.nameWithoutExtension == t.nameWithoutExtension }?.toList().orEmpty()
+                    if (keepNewer && same.isNotEmpty()) {
+                        if (theirs <= 0 || same.maxOf { it.lastModified() } >= theirs) continue
+                    }
+                    for (f in files) {
+                        if (f.time > 0) f.file.setLastModified(f.time)
+                        count++; bytes += f.file.length()
+                        steps += Step(f.target, f.file)
+                    }
+                    same.filter { x -> files.none { it.target == x } }.forEach { steps += Step(it, null) }
+                }
+            }
+            // 4. Commit. Every step is written to a journal (and flushed to disk) before it happens, so
+            //    a failure now, or Android closing the app halfway, is undone: here, or the next time
+            //    Portable Den starts ([recover]).
+            val journal = File(work, JOURNAL)
+            val old = File(work, "old").apply { mkdirs() }
+            try {
+                steps.forEachIndexed { i, st ->
+                    val aside = if (st.live.exists()) File(old, "$i") else null
+                    note(journal, "${st.live.path}\t${aside?.path ?: "-"}")
+                    if (aside != null) check(st.live.renameTo(aside)) { "couldn't make room for ${st.live.name}" }
+                    st.incoming?.let { inc ->
+                        st.live.parentFile?.mkdirs()
+                        check(inc.renameTo(st.live)) { "couldn't put ${st.live.name} in place" }
                     }
                 }
+                note(journal, DONE)
             } catch (t: Throwable) {
-                placed.asReversed().forEach { it.delete() }
-                movedAside.asReversed().forEach { (orig, aside) -> orig.parentFile?.mkdirs(); aside.renameTo(orig) }
-                throw IllegalStateException("Restoring stopped partway, so nothing was changed (${t.message}).")
+                if (undo(work)) throw IllegalStateException("Restoring stopped partway, so nothing was changed (${t.message}).")
+                keepWork = true
+                throw IllegalStateException("Restoring stopped partway. Portable Den will put your saves back the next time it starts.")
             }
             return Summary(count, bytes, config)
         } finally {
-            work.deleteRecursively()
+            if (!keepWork) work.deleteRecursively()
+        }
+    }
+
+    private const val JOURNAL = "journal.txt"
+    private const val DONE = "DONE"
+
+    private fun note(journal: File, line: String) {
+        java.io.FileOutputStream(journal, true).use { it.write("$line\n".toByteArray()); it.fd.sync() }
+    }
+
+    /**
+     * Undoes an unfinished restore in [work] from its journal, newest step first: the original goes
+     * back wherever it was moved aside, and anything new in its place is removed. True if it all went back.
+     */
+    private fun undo(work: File): Boolean {
+        val journal = File(work, JOURNAL)
+        if (!journal.exists()) return true
+        var ok = true
+        for (line in journal.readLines().filter { it.isNotBlank() && it != DONE }.asReversed()) {
+            val (livePath, asidePath) = line.split('\t').let { it[0] to it.getOrElse(1) { "-" } }
+            val live = File(livePath)
+            if (asidePath == "-") { if (live.exists() && !live.deleteRecursively()) ok = false; continue }
+            val aside = File(asidePath)
+            if (!aside.exists()) continue // this step never started: the original is still in place
+            if (live.exists() && !live.deleteRecursively()) { ok = false; continue }
+            live.parentFile?.mkdirs()
+            if (!aside.renameTo(live)) ok = false
+        }
+        return ok
+    }
+
+    /**
+     * Call once when the app starts: finishes the clean-up of any restore that was interrupted (the
+     * app closed or the phone turned off halfway), putting the player's original saves back.
+     */
+    fun recover(filesDir: File) {
+        filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("restore-") }?.forEach { work ->
+            val journal = File(work, JOURNAL)
+            val finished = journal.exists() && journal.readLines().lastOrNull { it.isNotBlank() } == DONE
+            if (finished || undo(work)) work.deleteRecursively()
         }
     }
 }

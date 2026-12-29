@@ -113,7 +113,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { settings.dropUrisWithoutPermission(resolver) }
+        viewModelScope.launch(Dispatchers.IO) {
+            settings.dropUrisWithoutPermission(resolver)
+            // A restore interrupted last time (app closed, phone off): put the original saves back.
+            backupLock.withLock { runCatching { BackupArchive.recover(files) } }
+        }
         // Pick up new/removed files every time the library opens (unchanged files are skipped).
         rescanAll(quiet = true)
     }
@@ -273,7 +277,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------------ automatic backup
-    /** The file the automatic backup goes to (e.g. in a Google Drive folder), or null = off. */
+    /**
+     * The folder the automatic backup goes to (e.g. in Google Drive), or null = off. Two files are kept
+     * there and the older one is rewritten each time, so a good backup is always left untouched.
+     */
     fun setAutoBackupFile(uri: Uri?) = viewModelScope.launch(Dispatchers.IO) {
         settings.autoBackupUri?.let { old ->
             runCatching {
@@ -299,7 +306,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (!force && newest <= settings.lastAutoBackupAt) return@launch
         if (backupLock.isLocked && !force) return@launch
         val startedAt = System.currentTimeMillis()
-        val ok = runCatching { writeBackup(Uri.parse(target)) }.isSuccess
+        val targetUri = Uri.parse(target)
+        if (!android.provider.DocumentsContract.isTreeUri(targetUri)) {
+            // Set up before 1.2.2 as a single file, which a failed write could spoil: ask for a folder.
+            settings.autoBackupUri = null
+            status.update { it.copy(message = "Automatic backup now keeps two copies in a folder. Choose a folder in Settings to turn it back on.") }
+            return@launch
+        }
+        val ok = runCatching { writeAutoBackup(targetUri) }.isSuccess
         if (ok) settings.lastAutoBackupAt = startedAt
         else status.update { it.copy(message = "Automatic backup failed. Check your free space, or choose the backup file again in Settings.") }
         if (ok && force) status.update { it.copy(message = "Automatic backup is on") }
@@ -526,6 +540,21 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         BackupArchive.writeSafely(files, File(getApplication<Application>().cacheDir, "backup.zip"), titles, backupConfig(),
             target = { resolver.openOutputStream(target, "wt") ?: error("Can't write there") },
             readBack = { resolver.openInputStream(target) })
+    }
+
+    /** The two automatic backup files; the one not being written is never opened. */
+    private suspend fun writeAutoBackup(tree: Uri): BackupArchive.Summary {
+        val app = getApplication<Application>()
+        val dir = androidx.documentfile.provider.DocumentFile.fromTreeUri(app, tree) ?: error("Can't open that folder")
+        val names = listOf("Portable Den auto-backup 1.zip", "Portable Den auto-backup 2.zip")
+        val existing = names.map { dir.findFile(it) }
+        val i = when {
+            existing[0] == null -> 0
+            existing[1] == null -> 1
+            else -> if (existing[0]!!.lastModified() <= existing[1]!!.lastModified()) 0 else 1
+        }
+        val doc = existing[i] ?: dir.createFile("application/zip", names[i]) ?: error("Can't create a file there")
+        return writeBackup(doc.uri)
     }
 
     /** Writes all game saves + save states into one .zip the player chose (SAF). */

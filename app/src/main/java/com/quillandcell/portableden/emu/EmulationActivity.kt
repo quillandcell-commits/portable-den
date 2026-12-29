@@ -1187,7 +1187,12 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
             }
             menuOpen = false
             phase = Phase.Loading
-            startActivity(RestartActivity.intent(this@EmulationActivity, g.id))
+            startActivity(RestartActivity.intent(this@EmulationActivity, g.id).apply {
+                // A game opened from another app: pass its read permission on through the restart.
+                this@EmulationActivity.intent.data?.let {
+                    setDataAndType(it, this@EmulationActivity.intent.type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            })
             finish()
         }
     }

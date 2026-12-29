@@ -97,6 +97,26 @@ class SavesTest {
         assertEquals("newest", File(dir, "DATA.BIN").readText())
     }
 
+    @Test fun anInterruptedRestoreIsUndoneOnNextStart() {
+        val a = phone("r1"); val b = phone("r2")
+        put(a, "saves/PSP/SAVEDATA/G/DATA.BIN", "new")
+        val z = tmp.newFile("r.zip")
+        BackupArchive.writeSafely(a, File(tmp.root, "cache6/b.zip"), emptyMap(), emptyMap(), target = { z.outputStream() }, readBack = { z.inputStream() })
+        put(b, "saves/PSP/SAVEDATA/G/DATA.BIN", "original"); put(b, "saves/PSP/SAVEDATA/G/sub/x.bin", "original-sub")
+        // Simulate the app being killed right after the original folder was moved aside.
+        val work = File(b, "restore-1").apply { mkdirs() }
+        val live = File(b, "saves/PSP/SAVEDATA/G"); val aside = File(work, "old/0").apply { parentFile!!.mkdirs() }
+        File(work, "journal.txt").writeText("${live.path}\t${aside.path}\n")
+        assertTrue(live.renameTo(aside))
+        BackupArchive.recover(b)
+        assertEquals("original", File(live, "DATA.BIN").readText()); assertEquals("original-sub", File(live, "sub/x.bin").readText())
+        assertFalse(work.exists())
+        // A normal restore after that works and leaves no work folder behind.
+        z.inputStream().use { BackupArchive.restore(it, b) }
+        assertEquals("new", File(live, "DATA.BIN").readText()); assertFalse(File(live, "sub").exists())
+        assertTrue(b.listFiles()!!.none { it.name.startsWith("restore-") })
+    }
+
     @Test fun aBrokenTexturePackLeavesNothingBehind() {
         val a = phone("e")
         val half = TexturePacks.staging(a); put(half, "ABCD12345/one.png", "1")
