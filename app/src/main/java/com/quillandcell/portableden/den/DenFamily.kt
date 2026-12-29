@@ -36,8 +36,7 @@ import android.widget.Toast
  * TO PUBLISH A NEW APP: set its `listed` to true here, in every Den app, in their next update.
  *
  * LITE EDITIONS (package name ends in ".lite"): a full app lists only full apps. A Lite app lists
- * its own full edition first, then the other Dens' Lite editions that are listed. Never the other
- * full apps. A Lite entry without its own icon drawables uses its full app's icon.
+ * its own full edition first, then the full apps in [LITE_PICKS], in that order.
  * Unlisted apps are hidden in release builds (no dead Play links) but shown as a preview in
  * debug builds so the layout can be checked.
  */
@@ -93,8 +92,13 @@ object DenFamily {
         val own = shown.filter { it.packageName == full }.map {
             it.copy(tagline = "Unlocks everything in Lite")
         }
-        return own + shown.filter { isLite(it.packageName) }
+        // Then the full editions of the family, in this order.
+        val picks = LITE_PICKS.mapNotNull { key -> shown.firstOrNull { it.key == key && it.packageName != full } }
+        return own + picks
     }
+
+    /** What a Lite app shows after its own full edition: these full apps, in order. */
+    private val LITE_PICKS = listOf("den64", "dsden", "discden", "megaden")
 
     fun isInstalled(context: Context, app: DenApp): Boolean = try {
         context.packageManager.getPackageInfo(app.packageName, 0)
