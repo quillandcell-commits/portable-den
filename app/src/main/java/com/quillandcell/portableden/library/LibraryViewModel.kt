@@ -483,7 +483,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun backupConfig(): Map<String, String> = backupContent.config()
 
     /** @return true if the backup carried any config (backups made before v1.1 don't). */
-    private suspend fun applyBackupConfig(config: Map<String, String>): Boolean = backupContent.apply(config).also {
+    private suspend fun applyBackupConfig(config: Map<String, String>, fillOnly: Boolean = false): Boolean =
+        backupContent.apply(config, fillOnly).also {
         folderHint.value = settings.folderHints.firstOrNull()?.takeIf { db.folders().observeAllOnce().isEmpty() }
     }
 
@@ -516,7 +517,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             val owner = app.packageManager.resolveContentProvider(Edition.LITE_EXPORT_AUTHORITY, 0)?.packageName
             check(owner == Edition.LITE_PACKAGE) { "Update Portable Den Lite first." }
             // A Portable Den that's already in use keeps its own settings, layouts and favourites; Lite's
-            // only fill a fresh one. Saves and states: whichever copy is newer wins.
+            // only fill a fresh one, and even then a setting or layout already changed here is kept.
+            // Saves and states: whichever copy is newer wins.
             val fresh = db.folders().observeAllOnce().isEmpty() && db.games().observeLibraryOnce().isEmpty() &&
                 File(app.filesDir, "states").walkTopDown().none { it.isFile }
             val summary = backupLock.withLock {
@@ -524,7 +526,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     ?: error("Portable Den Lite didn't answer.")
                 input.use { BackupArchive.restore(it, app.filesDir, keepNewer = true, beforeStart = ::noGameOpen) }
             }
-            if (fresh) applyBackupConfig(summary.config)
+            if (fresh) applyBackupConfig(summary.config, fillOnly = true)
             else summary.config["library.txt"]?.let { applyBackupConfig(mapOf("library.txt" to it)) } // folder hint only
             "Brought over ${summary.files} save file${if (summary.files == 1) "" else "s"} from Portable Den Lite" +
                 if (fresh) ", plus its settings and favourites" else ""

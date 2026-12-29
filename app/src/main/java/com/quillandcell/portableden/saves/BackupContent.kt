@@ -27,12 +27,19 @@ class BackupContent(app: Application) {
         "library.txt" to db.folders().observeAllOnce().joinToString("\n") { it.treeUri },
     )
 
-    /** @return true if [config] carried anything (backups made before v1.1 don't). */
-    suspend fun apply(config: Map<String, String>): Boolean {
-        config["settings.txt"]?.let { settings.importPortable(BackupArchive.decodeSettings(it)) }
-        config["touch-landscape.txt"]?.let { profiles.saveTouchLayout(TouchLayout.decode(it), portrait = false) }
+    /**
+     * @param fillOnly the Lite hand-over: a setting or on-screen layout the player already changed here
+     *   is kept; Lite's only fills what is still untouched.
+     * @return true if [config] carried anything (backups made before v1.1 don't).
+     */
+    suspend fun apply(config: Map<String, String>, fillOnly: Boolean = false): Boolean {
+        config["settings.txt"]?.let { settings.importPortable(BackupArchive.decodeSettings(it), onlyUnset = fillOnly) }
+        config["touch-landscape.txt"]?.let {
+            if (!fillOnly || untouched(portrait = false)) profiles.saveTouchLayout(TouchLayout.decode(it), portrait = false)
+        }
         config["touch-portrait.txt"]?.let {
-            profiles.saveTouchLayout(TouchLayout.decode(it, TouchLayout.PORTRAIT_DEFAULT), portrait = true)
+            if (!fillOnly || untouched(portrait = true))
+                profiles.saveTouchLayout(TouchLayout.decode(it, TouchLayout.PORTRAIT_DEFAULT), portrait = true)
         }
         config["games.json"]?.let { extras.restore(it) }
         config["library.txt"]?.let { text ->
@@ -41,4 +48,8 @@ class BackupContent(app: Application) {
         }
         return config.isNotEmpty()
     }
+
+    private suspend fun untouched(portrait: Boolean): Boolean =
+        profiles.touchLayout(portrait).encode() ==
+            (if (portrait) TouchLayout.PORTRAIT_DEFAULT else TouchLayout.DEFAULT).encode()
 }

@@ -132,7 +132,7 @@ object BackupArchive {
 
     /** Largest single file, largest total and most entries a restore accepts (save states are tens of MB). */
     private const val MAX_ENTRY_BYTES = 1L shl 30
-    private const val MAX_TOTAL_BYTES = 8L shl 30
+    internal const val MAX_TOTAL_BYTES = 8L shl 30
     private const val MAX_ENTRIES = 200_000
 
     /** Files that belong together and are replaced as one: a game's save folder, or a state with its picture. */

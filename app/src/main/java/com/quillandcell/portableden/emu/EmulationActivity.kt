@@ -1,7 +1,9 @@
 package com.quillandcell.portableden.emu
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -50,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -541,18 +544,48 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     override fun onResume() {
         super.onResume()
         // Lite: Portable Den may have been installed (or removed) while we were away.
-        val wasLocked = locked
-        Edition.refresh(this)
-        if (wasLocked && !locked) unlockedNow()
-        // Portable Den was removed (or disabled) during a game: switch the full-edition features off
-        // right here, without ending the game. Settings that only take effect on a restart wait for the
-        // next time the game is opened.
-        if (!wasLocked && locked && gameLoaded) relockedNow()
+        checkEntitlement()
+        if (Edition.isLite) runCatching {
+            ContextCompat.registerReceiver(this, packageWatcher, IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_CHANGED); addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }, ContextCompat.RECEIVER_NOT_EXPORTED)
+            watching = true
+        }
         resumed = true
         updateRunning()
     }
 
+    /**
+     * Lite: is Portable Den (still) here? Looked up fresh. Portable Den arriving unlocks the game's own
+     * settings, buttons and cheats now; Portable Den being removed or disabled switches the full-edition
+     * features off right here, without ending the game (settings that only take effect on a restart wait
+     * for the next time the game is opened).
+     */
+    private fun checkEntitlement() {
+        val wasLocked = locked
+        Edition.refresh(this)
+        if (wasLocked && !locked) unlockedNow()
+        if (!wasLocked && locked && gameLoaded) relockedNow()
+    }
+
+    /** [locked], checked fresh: every full-edition action asks this right before it runs. */
+    private fun lockedNow(): Boolean {
+        if (Edition.isLite) checkEntitlement()
+        return locked
+    }
+
+    /** Lite, while on screen: Portable Den installed, removed, disabled or updated. */
+    private var watching = false
+    private val packageWatcher = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.data?.schemeSpecificPart == Edition.FULL_PACKAGE) checkEntitlement()
+        }
+    }
+
     override fun onPause() {
+        if (watching) { runCatching { unregisterReceiver(packageWatcher) }; watching = false }
         resumed = false
         updateRunning()
         super.onPause()
@@ -780,7 +813,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     override fun quickLoad() = loadSlot(SaveSlots.QUICK)
 
     override fun saveSlot(slot: Int) {
-        if (locked && slot != SaveSlots.QUICK) { showUpgrade(); return }
+        if (lockedNow() && slot != SaveSlots.QUICK) { showUpgrade(); return }
         val g = game ?: return
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) { saveStates.save(g, slot).also { if (it) saveStates.record(g, slot) } }
@@ -790,7 +823,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     override fun loadSlot(slot: Int) {
-        if (locked && slot != SaveSlots.QUICK && slot != SaveSlots.AUTO) { showUpgrade(); return }
+        if (lockedNow() && slot != SaveSlots.QUICK && slot != SaveSlots.AUTO) { showUpgrade(); return }
         val g = game ?: return
         lifecycleScope.launch {
             val ok: Boolean? = withContext(Dispatchers.IO) {
@@ -814,7 +847,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     private fun showUndoBanner() {
-        if (locked) return // "Undo load" is a full-edition feature
+        if (lockedNow()) return // "Undo load" is a full-edition feature
         undoBanner = true
         undoJob?.cancel()
         undoJob = lifecycleScope.launch { delay(6000); undoBanner = false }
@@ -856,7 +889,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
 
     // ---- fast-forward
     override fun setFastForward(speed: Int) {
-        if (locked && speed > 1) { showUpgrade(); return }
+        if (lockedNow() && speed > 1) { showUpgrade(); return }
         ffSpeed = speed.coerceIn(1, 8)
         val chosen = ffSpeed
         if (chosen > 1) scoped(GamePrefs.FF, "$chosen") { settings.fastForwardSpeed = chosen }
@@ -871,7 +904,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
 
     /** Lite: the on-screen ▶▶ was tapped. The player asked for it, so pause and show what it is. */
     private fun fastForwardTapped() {
-        if (!locked) { toggleFastForward(); return }
+        if (!lockedNow()) { toggleFastForward(); return }
         openMenu()
         showUpgrade()
     }
@@ -904,6 +937,8 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         cheatsOpen = false
         gameSettingsOpen = false
         remapping = false
+        captureJob?.cancel() // a button capture that was waiting ends here; nothing it hears is saved
+        capturing = null
         pads.keys.drop(1).forEach { pads.remove(it) } // Lite: one controller
         pads.values.forEach { it.deviceProfile = it.deviceProfile.withButtonsFrom(GamepadProfile()) }
         refreshPadProfiles()
@@ -961,7 +996,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     override fun setPreset(p: GraphicsPreset) {
-        if (locked) {
+        if (lockedNow()) {
             if (p.factor > 1) { showUpgrade(); return }
             // Lite has no settings for one game: the choice is for every game.
             preset = p
@@ -975,7 +1010,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     override fun setCoreOption(key: String, value: String?) {
-        if (locked) { showUpgrade(); return }
+        if (lockedNow()) { showUpgrade(); return }
         val now = CoreSettings.decode(gameSettings?.coreOptions)
         val next = if (value == null) now - key else now + (key to value)
         saveGameSettings { it.copy(coreOptions = CoreSettings.encode(next).ifEmpty { null }) }
@@ -999,7 +1034,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
 
     // ---- rewind (hold ◀◀, or Select + X on a controller)
     override fun setRewindSeconds(seconds: Int) {
-        if (locked && seconds > 0) { showUpgrade(); return }
+        if (lockedNow() && seconds > 0) { showUpgrade(); return }
         settings.rewindSeconds = seconds
         NativeBridge.setRewind(seconds * 1000)
         refreshMenuModel()
@@ -1026,7 +1061,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     // ---- tilt steering
-    override fun setTilt(on: Boolean) { if (locked && on) { showUpgrade(); return }; scoped(GamePrefs.TILT, "$on") { settings.tilt = on }; refreshMenuModel() }
+    override fun setTilt(on: Boolean) { if (lockedNow() && on) { showUpgrade(); return }; scoped(GamePrefs.TILT, "$on") { settings.tilt = on }; refreshMenuModel() }
     override fun setTiltDegrees(degrees: Int) { settings.tiltDegrees = degrees; refreshMenuModel() }
 
     private fun startTilt() {
@@ -1057,7 +1092,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     override fun setScreenFilter(f: ScreenFilter) {
-        if (locked && f != ScreenFilter.NONE) { showUpgrade(); return }
+        if (lockedNow() && f != ScreenFilter.NONE) { showUpgrade(); return }
         scoped(GamePrefs.FILTER, f.name) { settings.screenFilter = f }
         NativeBridge.setScreenFilter(gp().screenFilter.nativeId)
         refreshMenuModel()
@@ -1099,7 +1134,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         if (gameLoaded) pushOptions() else refreshMenuModel() // graphics and resolution
     }
 
-    override fun openGameSettings() { if (locked) { showUpgrade(); return }; gameSettingsOpen = true; refreshMenuModel() }
+    override fun openGameSettings() { if (lockedNow()) { showUpgrade(); return }; gameSettingsOpen = true; refreshMenuModel() }
 
     /** Closing Game settings goes straight back to the game. */
     override fun closeGameSettings() = resume()
@@ -1115,7 +1150,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     // ---- cheats
-    override fun openCheats() { if (locked) { showUpgrade(); return }; cheatsOpen = true; refreshMenuModel() }
+    override fun openCheats() { if (lockedNow()) { showUpgrade(); return }; cheatsOpen = true; refreshMenuModel() }
 
     override fun closeCheats() { cheatsOpen = false; refreshMenuModel() }
 
@@ -1156,7 +1191,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
 
     // ---- resolution
     override fun setUpscale(factor: Int?) {
-        if (locked) { if ((factor ?: 1) > 1) showUpgrade() else refreshMenuModel(); return }
+        if (lockedNow()) { if ((factor ?: 1) > 1) showUpgrade() else refreshMenuModel(); return }
         saveGameSettings { it.copy(upscaleFactor = factor) }
         pushOptions()
     }
@@ -1198,11 +1233,12 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     // ---- button remapping (pause menu → Controller → Remap buttons)
-    override fun openRemap() { if (locked) { showUpgrade(); return }; remapping = true; refreshMenuModel() }
+    override fun openRemap() { if (lockedNow()) { showUpgrade(); return }; remapping = true; refreshMenuModel() }
 
     override fun closeRemap() { cancelCapture(); remapping = false; refreshMenuModel() }
 
     override fun startCapture(button: PspButton) {
+        if (lockedNow()) { showUpgrade(); return }
         capturing = button
         captureJob?.cancel()
         captureJob = lifecycleScope.launch { delay(10_000); cancelCapture() }
@@ -1274,6 +1310,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
                 if (pads[deviceId] == null) return true
                 captureJob?.cancel()
                 capturing = null
+                if (lockedNow()) { refreshMenuModel(); return true } // Portable Den went away mid-capture
                 remapBase()?.let { applyRemap(it.rebind(button, keyCode)) }
                 val name = GamepadProfile.keyLabel(keyCode) ?: KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
                 showToast("${button.label} → $name")
@@ -1289,7 +1326,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     override fun setRecoveryMinutes(minutes: Int) {
-        if (locked && minutes > 0) { showUpgrade(); return }
+        if (lockedNow() && minutes > 0) { showUpgrade(); return }
         settings.recoveryMinutes = minutes
         refreshMenuModel()
     }
@@ -1328,7 +1365,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     /** Stick settings in the pause menu (p = the live profile, edited). */
     override fun setPadProfile(p: GamepadProfile) {
         val pad = lastPadDeviceId?.let { pads[it] } ?: return
-        if (locked && p.rightStick != pad.input.profile.rightStick) { showUpgrade(); return }
+        if (lockedNow() && p.rightStick != pad.input.profile.rightStick) { showUpgrade(); return }
         val gb = gameButtons
         if (gb != null) {
             // Stick feel belongs to the controller; what the right stick does belongs to the game layout.

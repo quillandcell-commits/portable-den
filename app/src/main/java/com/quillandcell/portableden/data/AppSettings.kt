@@ -206,10 +206,14 @@ class AppSettings(context: Context) {
     fun exportPortable(): Map<String, String> =
         prefs.all.filterKeys { it in PORTABLE_KEYS }.mapValues { (_, v) -> "${typeTag(v)}:$v" }
 
-    /** Applies [exportPortable] output; unknown keys and malformed values are ignored. */
-    fun importPortable(values: Map<String, String>) = prefs.edit {
+    /**
+     * Applies [exportPortable] output; unknown keys and malformed values are ignored. With [onlyUnset],
+     * a setting the player has already chosen here is kept.
+     */
+    fun importPortable(values: Map<String, String>, onlyUnset: Boolean = false) = prefs.edit {
         for ((k, tagged) in values) {
             if (k !in PORTABLE_KEYS) continue
+            if (onlyUnset && prefs.contains(k)) continue
             val (tag, raw) = tagged.split(':', limit = 2).takeIf { it.size == 2 } ?: continue
             when (tag) {
                 "b" -> raw.toBooleanStrictOrNull()?.let { putBoolean(k, it) }
