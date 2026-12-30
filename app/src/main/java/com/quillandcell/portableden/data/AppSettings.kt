@@ -53,8 +53,8 @@ class AppSettings(context: Context) {
     private val appContext = context.applicationContext
 
     /**
-     * Portable Den Lite without the paid app: power features read as off (HD, filters, rewind, tilt,
-     * texture packs, crash recovery, automatic backup). What's stored is kept, so nothing is lost
+     * Portable Den Lite without the paid app: power features read as off (HD, filters, rewind,
+     * texture packs, automatic backup). What's stored is kept, so nothing is lost
      * and it all comes back the moment the app unlocks.
      */
     private val locked get() = Edition.locked(appContext)
@@ -112,7 +112,7 @@ class AppSettings(context: Context) {
 
     /** Steer the analog stick by tilting the phone. */
     var tilt: Boolean
-        get() = prefs.getBoolean(KEY_TILT, false) && !locked
+        get() = prefs.getBoolean(KEY_TILT, false)
         set(v) = prefs.edit { putBoolean(KEY_TILT, v) }
 
     /** Tilt needed for full stick, in degrees (smaller = more sensitive). */
@@ -196,7 +196,7 @@ class AppSettings(context: Context) {
 
     /** Crash insurance: write a rolling recovery state every N minutes while playing (0 = off). */
     var recoveryMinutes: Int
-        get() = if (locked) 0 else prefs.getInt(KEY_RECOVERY, 5).let { if (it in RECOVERY_CHOICES) it else 5 }
+        get() = prefs.getInt(KEY_RECOVERY, 5).let { if (it in RECOVERY_CHOICES) it else 5 }
         set(v) = prefs.edit { putInt(KEY_RECOVERY, if (v in RECOVERY_CHOICES) v else 5) }
 
     /**

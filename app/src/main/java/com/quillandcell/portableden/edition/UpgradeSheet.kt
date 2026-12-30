@@ -42,12 +42,12 @@ import com.quillandcell.portableden.ui.Den
 /** What Portable Den adds to Lite, in the order players care about. */
 val FULL_FEATURES = listOf(
     "HD picture up to 6×, plus texture upscaling and texture packs",
-    "8 more save-state slots, crash recovery and “undo load”",
+    "8 more save-state slots and “undo load”",
     "Fast-forward and rewind",
     "Screen filters: sharpen, LCD, scanlines, CRT and more",
     "Cheats",
     "Settings for each game",
-    "Button remapping, combo buttons, right-stick setup and tilt steering",
+    "Button remapping and right-stick setup",
     "Backup, restore and automatic backup",
 )
 

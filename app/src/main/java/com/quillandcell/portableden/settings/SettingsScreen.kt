@@ -255,8 +255,7 @@ fun SettingsScreen(vm: LibraryViewModel, onLicenses: () -> Unit, onBack: () -> U
                 Text("Tip: open the pause menu in a game (Back, the ≡ button, or Start + Select) to move " +
                     "and resize the on-screen buttons or tune a controller.", style = MaterialTheme.typography.bodySmall)
                 Toggle("Vibrate on button press", haptics) { haptics = it; settings.haptics = it }
-                if (lock) LockedToggle("Tilt steering", showUpgrade)
-                else Toggle("Tilt steering", tilt) { tilt = it; settings.tilt = it }
+                Toggle("Tilt steering", tilt) { tilt = it; settings.tilt = it }
 
                 HorizontalDivider()
                 Header("Saves")

@@ -285,8 +285,8 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     val recovery = if (byIndex.containsKey(SaveSlots.RECOVERY)) listOf(SaveSlots.RECOVERY) else emptyList()
                     items((listOf(SaveSlots.AUTO) + recovery + listOf(SaveSlots.QUICK) + SaveSlots.MANUAL).toList()) { slot ->
-                        // Lite: the Quick slot (plus Auto-save) is free; the 8 manual slots and Recovery are full-edition.
-                        val slotLocked = lock && (slot in SaveSlots.MANUAL || slot == SaveSlots.RECOVERY)
+                        // Lite: Auto-save, Recovery and the Quick slot are free; the 8 manual slots are full-edition.
+                        val slotLocked = lock && slot in SaveSlots.MANUAL
                         SlotTile(slot, byIndex[slot], slotLocked) { if (slotLocked) actions.showUpgrade() else slotDialog = slot }
                     }
                 }
@@ -294,8 +294,7 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 Text("Crash recovery", style = MaterialTheme.typography.bodyMedium)
                 ChipRow {
                     listOf(0 to "Off", 2 to "Every 2 min", 5 to "Every 5 min", 10 to "Every 10 min").forEach { (m, l) ->
-                        if (lock && m > 0) LockedChip(l, actions::showUpgrade)
-                        else FilterChip(selected = model.recoveryMinutes == m, onClick = { actions.setRecoveryMinutes(m) }, label = { Text(l) })
+                        FilterChip(selected = model.recoveryMinutes == m, onClick = { actions.setRecoveryMinutes(m) }, label = { Text(l) })
                     }
                 }
                 Text("Keeps a spare state while you play. If a game freezes or the app closes, load it from the Recovery slot.",
@@ -393,8 +392,7 @@ fun PauseMenu(model: PauseMenuModel, actions: PauseMenuActions) {
                 Text("Move, resize or hide buttons, tune the stick, and turn on combo buttons (one touch = two buttons, e.g. L+R).",
                     style = MaterialTheme.typography.bodySmall)
 
-                if (lock) LockedToggle("Tilt steering", actions::showUpgrade)
-                else Row(
+                Row(
                     Modifier.fillMaxWidth().toggleable(value = model.tilt, role = Role.Switch, onValueChange = actions::setTilt),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

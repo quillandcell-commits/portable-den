@@ -25,8 +25,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Bump versionCode by 1 for every upload to Play; versionName is what players see.
-        versionCode = 11
-        versionName = "1.2.2"
+        versionCode = 12
+        versionName = "1.2.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // SHA-256 of the certificates the other edition may be signed with (Play app signing keys,
         // current, previous and quantum-ready, plus our upload key). Lite unlocks only for a Portable

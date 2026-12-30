@@ -118,7 +118,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
         private const val EXTRA_RESUME = "resume_auto"
         private const val RECOVERY_TICK_MS = 15_000L
         /** On-screen controls that are full-edition in Lite: drawn with a lock. */
-        private val LOCKED_TOUCH = setOf(TouchElement.FAST_FORWARD, TouchElement.REWIND, TouchElement.COMBO1, TouchElement.COMBO2)
+        private val LOCKED_TOUCH = setOf(TouchElement.FAST_FORWARD, TouchElement.REWIND)
         /** Total time the exit may take on the main thread (Android's ANR limit is 5 s). */
         private const val EXIT_BUDGET_MS = 3_500L
 
@@ -679,8 +679,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
                 Phase.Running -> {
                     if ((touchVisible && !menuOpen) || editingLayout) {
                         val topDp = with(LocalDensity.current) { controlsTopPx.toDp() }
-                        // Lite: combo buttons are off for drawing and for touch input alike (the editor still shows them, locked).
-                        val playLayout = if (locked && !editingLayout) layout.withShown(TouchElement.COMBO1, false).withShown(TouchElement.COMBO2, false) else layout
+                        val playLayout = layout // combo buttons are in Lite too
                         Box(Modifier.fillMaxSize().padding(top = topDp)) { TouchControls(
                             layout = ownOpacity?.takeIf { !editingLayout }?.let { playLayout.copy(opacity = it / 100f) } ?: playLayout,
                             editing = editingLayout,
@@ -823,7 +822,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     override fun loadSlot(slot: Int) {
-        if (lockedNow() && slot != SaveSlots.QUICK && slot != SaveSlots.AUTO) { showUpgrade(); return }
+        if (lockedNow() && slot != SaveSlots.QUICK && slot != SaveSlots.AUTO && slot != SaveSlots.RECOVERY) { showUpgrade(); return }
         val g = game ?: return
         lifecycleScope.launch {
             val ok: Boolean? = withContext(Dispatchers.IO) {
@@ -1065,7 +1064,7 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     // ---- tilt steering
-    override fun setTilt(on: Boolean) { if (lockedNow() && on) { showUpgrade(); return }; scoped(GamePrefs.TILT, "$on") { settings.tilt = on }; refreshMenuModel() }
+    override fun setTilt(on: Boolean) { scoped(GamePrefs.TILT, "$on") { settings.tilt = on }; refreshMenuModel() }
     override fun setTiltDegrees(degrees: Int) { settings.tiltDegrees = degrees; refreshMenuModel() }
 
     private fun startTilt() {
@@ -1330,7 +1329,6 @@ class EmulationActivity : ComponentActivity(), SurfaceHolder.Callback, PauseMenu
     }
 
     override fun setRecoveryMinutes(minutes: Int) {
-        if (lockedNow() && minutes > 0) { showUpgrade(); return }
         settings.recoveryMinutes = minutes
         refreshMenuModel()
     }
